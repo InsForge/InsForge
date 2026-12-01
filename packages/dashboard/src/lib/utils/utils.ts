@@ -12,7 +12,6 @@ import {
   stringSchema,
 } from './schemaValidations';
 import { getDashboardBackendUrl } from '#lib/config/runtime';
-import { v4 as uuidv4 } from 'uuid';
 import type { ConvertedValue, DisplayValue, ValueConversionResult } from '#components/datagrid';
 
 /**
@@ -65,7 +64,7 @@ export function convertValueForColumn(
     if (error instanceof z.ZodError) {
       return {
         success: false,
-        error: error.errors[0]?.message || 'Validation failed',
+        error: error.issues[0]?.message || 'Validation failed',
       };
     }
     return {
@@ -73,15 +72,6 @@ export function convertValueForColumn(
       error: error instanceof Error ? error.message : 'Unknown conversion error',
     };
   }
-}
-
-/**
- * Generate a UUID v4 using the uuid library
- * Works in all browsers and contexts (secure and non-secure)
- * Uses crypto.getRandomValues when available, falls back to Math.random
- */
-export function generateUUID(): string {
-  return uuidv4();
 }
 
 /**
