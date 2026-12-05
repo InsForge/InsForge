@@ -15,6 +15,14 @@ This comprehensive guide covers deploying InsForge on a generic VPS (Virtual Pri
 
 ---
 
+## One-click deployment on Weeny Cloud
+
+[Deploy InsForge on Weeny Cloud](https://weeny.cloud/deploy/insforge) installs
+the Docker Compose stack with PostgreSQL, PostgREST, the Deno runtime and local
+file storage on your server. The dashboard starts on a private HTTPS URL.
+The [deployment recipe](https://weeny.cloud/recipes/insforge) covers server
+sizing, the generated administrator password and persistent data.
+
 ## 📋 Table of Contents
 
 - [Prerequisites](#prerequisites)
