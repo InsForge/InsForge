@@ -52,10 +52,14 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
     }
     headers.host = targetUrl.host;
 
+    // Do not follow redirects. A function that answers with a redirect to an
+    // internal address (for example the instance metadata service) would
+    // otherwise make this server fetch it. The 3xx goes back to the caller.
     const response = await fetch(targetUrl, {
       method: req.method,
       headers,
       body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body),
+      redirect: 'manual',
     });
 
     // Read response as raw bytes to preserve binary data (images, PDFs, etc.)

@@ -157,4 +157,31 @@ describe('legacy /functions/:slug proxy', () => {
       expect(res.body).toEqual({ error: 'connect ECONNREFUSED' });
     });
   });
+
+  describe('redirects from the runtime', () => {
+    it('asks fetch not to follow redirects', async () => {
+      await request(createApp()).get('/functions/hello');
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [URL, Record<string, unknown>];
+      expect(init.redirect).toBe('manual');
+    });
+
+    it('returns a redirect to an internal address to the caller without fetching it', async () => {
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+          })
+        )
+      );
+
+      const res = await request(createApp()).get('/functions/hello');
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe('http://169.254.169.254/latest/meta-data/');
+    });
+  });
 });
