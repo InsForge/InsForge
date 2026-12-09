@@ -11,8 +11,9 @@ function sendFunctionNotFound(res: Response): void {
 
 /**
  * A Location that points back at the functions runtime is an internal address
- * the caller cannot reach. Rewrite it to the same path under /functions on this
- * server. Any other Location goes back unchanged; this server never fetches it.
+ * the caller cannot reach. When it names exactly one function ("/<slug>"),
+ * rewrite it to /functions/<slug> on this server, the only path this proxy
+ * serves. Any other Location goes back unchanged; this server never fetches it.
  */
 function rewriteRuntimeLocation(location: string, targetUrl: URL, runtimeOrigin: string): string {
   let resolved: URL;
@@ -24,7 +25,11 @@ function rewriteRuntimeLocation(location: string, targetUrl: URL, runtimeOrigin:
   if (resolved.origin !== runtimeOrigin) {
     return location;
   }
-  return `/functions${resolved.pathname}${resolved.search}${resolved.hash}`;
+  const slug = resolved.pathname.slice(1);
+  if (!FUNCTION_SLUG_PATTERN.test(slug)) {
+    return location;
+  }
+  return `/functions/${slug}${resolved.search}${resolved.hash}`;
 }
 
 /**

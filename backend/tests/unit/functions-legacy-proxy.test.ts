@@ -231,6 +231,10 @@ describe('legacy /functions/:slug proxy', () => {
       ['an external URL', 'https://example.com/callback?code=abc'],
       ['a different port on the runtime host', 'http://deno-runtime:8080/admin'],
       ['a protocol-relative URL', '//example.com/path'],
+      ['a nested path on the runtime', '/hello/step2'],
+      ['an absolute nested URL on the runtime', 'http://deno-runtime:7133/hello/step2?q=1'],
+      ['the runtime root', 'http://deno-runtime:7133/'],
+      ['a runtime path that is not a valid slug', '/hello.world'],
     ])('returns %s unchanged', async (_label, location) => {
       redirectTo(location);
 
@@ -239,6 +243,18 @@ describe('legacy /functions/:slug proxy', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(res.status).toBe(302);
       expect(res.headers.location).toBe(location);
+    });
+
+    it('returns a nested path on the Subhosting deployment unchanged', async () => {
+      isSubhostingConfiguredMock.mockReturnValue(true);
+      getDeploymentUrlMock.mockResolvedValue('https://app-123.deno.dev');
+      redirectTo('https://app-123.deno.dev/hello/next');
+
+      const res = await request(createApp()).get('/functions/hello');
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe('https://app-123.deno.dev/hello/next');
     });
   });
 });
