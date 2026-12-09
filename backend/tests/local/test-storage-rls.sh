@@ -39,7 +39,7 @@ ANON_KEY=$(get_anon_key)
 # Pull an admin API key. Order:
 #   1. TEST_API_KEY / ACCESS_API_KEY env (CI sets one of these)
 #   2. Admin login → GET /api/metadata/api-key (works against any deployment)
-#   3. Local-dev fallback: scrape ik_… from a known container's logs
+# The backend logs only a masked key, so container logs are not a source.
 API_KEY="${TEST_API_KEY:-${ACCESS_API_KEY:-}}"
 if [ -z "$API_KEY" ]; then
   # Use the same admin login + /metadata/api-key fallback that
@@ -50,9 +50,6 @@ if [ -z "$API_KEY" ]; then
     API_KEY_RESPONSE=$(curl -sS "$API/metadata/api-key" -H "Authorization: Bearer $ADMIN_TOKEN")
     API_KEY=$(echo "$API_KEY_RESPONSE" | grep -o '"apiKey":"[^"]*' | cut -d'"' -f4)
   fi
-fi
-if [ -z "$API_KEY" ] && command -v docker >/dev/null 2>&1; then
-  API_KEY=$(docker logs ba-sdk-test-insforge-1 2>&1 | grep -oE 'ik_[a-f0-9]+' | tail -1 || true)
 fi
 if [ -z "$API_KEY" ]; then
   print_fail "Could not get API key (set TEST_API_KEY or ACCESS_API_KEY)"
