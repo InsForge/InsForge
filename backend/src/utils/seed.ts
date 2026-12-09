@@ -1,6 +1,7 @@
 import { DatabaseManager } from '@/infra/database/database.manager.js';
 import { isCloudEnvironment, getApiBaseUrl } from '@/utils/environment.js';
 import logger from '@/utils/logger.js';
+import { maskSecretForLog } from '@/utils/mask-secret.js';
 import { SecretService } from '@/services/secrets/secret.service.js';
 import { StripeSyncService } from '@/services/payments/stripe/sync.service.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
@@ -266,10 +267,12 @@ export async function seedBackend(): Promise<void> {
     await secretService.initializeJwtKeyPair();
     await TokenManager.getInstance().ensureKeysLoaded();
 
-    logger.info(`API key generated: ${apiKey}`);
-    logger.info(`Anon key generated: ${anonKey}`);
+    // Never log a full key: this runs on every start, and log output is kept
+    // and served back (logs API, log shipping).
+    logger.info(`API key generated: ${maskSecretForLog(apiKey)}`);
+    logger.info(`Anon key generated: ${maskSecretForLog(anonKey)}`);
     logger.info(`Setup complete:
-      - Save this API key for your apps!
+      - Copy the API key from the dashboard (Project Settings)
       - Dashboard: http://localhost:7131
       - API: http://localhost:7130/api
     `);
