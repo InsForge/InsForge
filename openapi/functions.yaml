@@ -388,6 +388,8 @@ paths:
                 additionalProperties: true
               example:
                 message: "Hello, World!"
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -397,7 +399,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               example:
-                error: "Failed to connect to Deno runtime"
+                error: "Failed to proxy function"
 
     post:
       summary: Execute function (POST)
@@ -433,6 +435,8 @@ paths:
                 additionalProperties: true
               example:
                 message: "Hello, John!"
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -442,7 +446,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               example:
-                error: "Failed to connect to Deno runtime"
+                error: "Failed to proxy function"
 
     put:
       summary: Execute function (PUT)
@@ -473,6 +477,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -511,6 +517,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -542,6 +550,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -642,6 +652,18 @@ components:
           description: Pattern that caused validation failure (for dangerous code detection)
 
   responses:
+    RuntimeRedirect:
+      description: |
+        Redirect returned by the function, forwarded to the caller. The backend
+        does not follow it. A Location on the functions runtime itself is
+        rewritten to the same path under /functions on this server; any other
+        Location is returned unchanged.
+      headers:
+        Location:
+          description: Redirect target
+          schema:
+            type: string
+          example: "/functions/other-function?step=2"
     RuntimeFunctionNotFound:
       description: |
         Function invocation can return three runtime-driven 404 variants, and the

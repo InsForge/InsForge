@@ -148,13 +148,20 @@ describe('legacy /functions/:slug proxy', () => {
       expect(res.status).toBe(200);
     });
 
-    it('returns 502 when the runtime cannot be reached', async () => {
-      fetchMock.mockImplementation(() => Promise.reject(new Error('connect ECONNREFUSED')));
+    it('returns 502 without the runtime address when the runtime cannot be reached', async () => {
+      fetchMock.mockImplementation(() =>
+        Promise.reject(
+          new Error(
+            'request to http://deno-runtime:7133/hello failed, reason: connect ECONNREFUSED'
+          )
+        )
+      );
 
       const res = await request(createApp()).get('/functions/hello');
 
       expect(res.status).toBe(502);
-      expect(res.body).toEqual({ error: 'connect ECONNREFUSED' });
+      expect(res.body).toEqual({ error: 'Failed to proxy function' });
+      expect(res.text).not.toContain('deno-runtime');
     });
   });
 
@@ -182,6 +189,56 @@ describe('legacy /functions/:slug proxy', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(res.status).toBe(302);
       expect(res.headers.location).toBe('http://169.254.169.254/latest/meta-data/');
+    });
+
+    function redirectTo(location: string, status = 302): void {
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(new Response(null, { status, headers: { location } }))
+      );
+    }
+
+    it.each([
+      [
+        'an absolute URL on the local runtime',
+        'http://deno-runtime:7133/other?q=1',
+        '/functions/other?q=1',
+      ],
+      ['an absolute path', '/other?q=1#top', '/functions/other?q=1#top'],
+      ['a path relative to the function', 'other', '/functions/other'],
+    ])('rewrites %s to a path under /functions', async (_label, location, expected) => {
+      redirectTo(location);
+
+      const res = await request(createApp()).get('/functions/hello');
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe(expected);
+    });
+
+    it('rewrites a Location on the Subhosting deployment to a path under /functions', async () => {
+      isSubhostingConfiguredMock.mockReturnValue(true);
+      getDeploymentUrlMock.mockResolvedValue('https://app-123.deno.dev');
+      redirectTo('https://app-123.deno.dev/next', 307);
+
+      const res = await request(createApp()).post('/functions/hello').send({});
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(307);
+      expect(res.headers.location).toBe('/functions/next');
+    });
+
+    it.each([
+      ['an external URL', 'https://example.com/callback?code=abc'],
+      ['a different port on the runtime host', 'http://deno-runtime:8080/admin'],
+      ['a protocol-relative URL', '//example.com/path'],
+    ])('returns %s unchanged', async (_label, location) => {
+      redirectTo(location);
+
+      const res = await request(createApp()).get('/functions/hello');
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe(location);
     });
   });
 });

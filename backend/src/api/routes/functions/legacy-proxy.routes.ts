@@ -10,6 +10,24 @@ function sendFunctionNotFound(res: Response): void {
 }
 
 /**
+ * A Location that points back at the functions runtime is an internal address
+ * the caller cannot reach. Rewrite it to the same path under /functions on this
+ * server. Any other Location goes back unchanged; this server never fetches it.
+ */
+function rewriteRuntimeLocation(location: string, targetUrl: URL, runtimeOrigin: string): string {
+  let resolved: URL;
+  try {
+    resolved = new URL(location, targetUrl);
+  } catch {
+    return location;
+  }
+  if (resolved.origin !== runtimeOrigin) {
+    return location;
+  }
+  return `/functions${resolved.pathname}${resolved.search}${resolved.hash}`;
+}
+
+/**
  * Legacy `/functions/:slug` proxy: forwards the request to the Deno Deploy
  * deployment, or to the local runtime when Subhosting is not configured.
  */
@@ -34,9 +52,10 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
 
     // Build target URL with query string
     const targetUrl = new URL(`/${slug}`, baseUrl);
+    const runtimeOrigin = new URL(baseUrl).origin;
 
     // The request must stay on the functions runtime host.
-    if (targetUrl.origin !== new URL(baseUrl).origin) {
+    if (targetUrl.origin !== runtimeOrigin) {
       sendFunctionNotFound(res);
       return;
     }
@@ -54,7 +73,8 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
 
     // Do not follow redirects. A function that answers with a redirect to an
     // internal address (for example the instance metadata service) would
-    // otherwise make this server fetch it. The 3xx goes back to the caller.
+    // otherwise make this server fetch it. The 3xx goes back to the caller,
+    // with a Location on the runtime rewritten below.
     const response = await fetch(targetUrl, {
       method: req.method,
       headers,
@@ -75,7 +95,8 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
       if (['transfer-encoding', 'content-length', 'connection', 'content-encoding'].includes(key)) {
         continue;
       }
-      responseHeaders[key] = value;
+      responseHeaders[key] =
+        key === 'location' ? rewriteRuntimeLocation(value, targetUrl, runtimeOrigin) : value;
     }
 
     res
@@ -84,7 +105,8 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
       .set('Access-Control-Allow-Origin', '*')
       .send(responseBody);
   } catch (error) {
+    // The error text can name the runtime host and port. Keep it in the log.
     logger.error('Failed to proxy function', { slug, error: String(error) });
-    res.status(502).json({ error: error instanceof Error ? error.message : String(error) });
+    res.status(502).json({ error: 'Failed to proxy function' });
   }
 }
