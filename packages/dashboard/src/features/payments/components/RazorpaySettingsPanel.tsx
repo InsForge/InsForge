@@ -166,6 +166,8 @@ export function useRazorpaySettings(open: boolean) {
   const handleSave = (environment: PaymentEnvironment) => {
     const keyId = keyIdInputs.values[environment].trim();
     const secretKey = keySecretInputs.values[environment].trim();
+    const savedKeyId = getRazorpayKeyValue(keys, environment, 'api_key').trim();
+    const savedKeySecret = getRazorpayKeyValue(keys, environment, 'api_secret').trim();
     const expectedPrefix = RAZORPAY_PREFIX_BY_ENVIRONMENT[environment];
 
     if (!keyId || !secretKey) {
@@ -173,6 +175,16 @@ export function useRazorpaySettings(open: boolean) {
         ...current,
         [environment]: t('payments.enterKeyIdAndSecret', {
           defaultValue: 'Please enter both Key ID and Key Secret.',
+        }),
+      }));
+      return;
+    }
+
+    if ((savedKeyId && keyId === savedKeyId) || (savedKeySecret && secretKey === savedKeySecret)) {
+      setErrors((current) => ({
+        ...current,
+        [environment]: t('payments.reenterKeyIdAndSecret', {
+          defaultValue: 'Please re-enter both Key ID and Key Secret to update.',
         }),
       }));
       return;
