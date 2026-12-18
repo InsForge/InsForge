@@ -720,7 +720,7 @@ export class StripeConfigService {
 
     return {
       environment,
-      value: secretKey,
+      value: secretKey ? maskStripeKey(secretKey) : null,
     };
   }
 
