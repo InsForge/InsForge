@@ -116,6 +116,7 @@ describe('SQL execution guards', () => {
   });
 
   it('blocks set_config where another function or object can call it', () => {
+    expect(checkSqlExecutionGuards("SELECT 'set_config'")).not.toBeNull();
     expect(
       checkSqlExecutionGuards(
         "SELECT query_to_xml('SELECT set_config(''role'', ''postgres'', false)', true, false, '')"
