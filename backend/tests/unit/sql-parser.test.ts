@@ -142,8 +142,11 @@ describe('SQL execution guards', () => {
 
   it('names set_config as the cause instead of reporting it generically', () => {
     expect(checkSqlExecutionGuards("SELECT set_config('role', 'postgres', false)")).toContain(
-      'set_config'
+      'set_config() may not be called'
     );
+    expect(
+      checkSqlExecutionGuards("DO $$ BEGIN PERFORM set_config('role', 'postgres', false); END $$")
+    ).toContain('function or DO body');
   });
 
   it('blocks role management statements but allows object grants', () => {
