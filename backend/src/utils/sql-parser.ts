@@ -24,12 +24,28 @@ const DATABASE_MANAGEMENT_STATEMENTS = new Set([
   'AlterDatabaseRefreshCollStmt',
 ]);
 
-function getRawTextGuardError(query: string): string | null {
-  if (SET_CONFIG_PATTERN.test(query)) {
-    return 'Changing SQL session configuration is not allowed.';
+/**
+ * True when a name or string in the parse tree contains `set_config`.
+ *
+ * Besides direct calls this covers function and `DO` bodies, which the parser
+ * returns as strings, and literals, which a function such as `query_to_xml()`
+ * can execute. Comments are not in the tree, and column references are skipped.
+ */
+function mentionsSetConfig(node: unknown): boolean {
+  if (Array.isArray(node)) {
+    return node.some(mentionsSetConfig);
   }
-
-  return null;
+  if (node === null || typeof node !== 'object') {
+    return false;
+  }
+  return Object.entries(node).some(([key, value]) => {
+    if (key === 'ColumnRef') {
+      return false;
+    }
+    return key === 'sval' && typeof value === 'string'
+      ? SET_CONFIG_PATTERN.test(value)
+      : mentionsSetConfig(value);
+  });
 }
 
 /**
@@ -127,17 +143,16 @@ function extractChange(stmt: Record<string, unknown>): DatabaseResourceUpdate | 
 }
 
 export function checkSqlExecutionGuards(query: string): string | null {
-  const rawTextError = getRawTextGuardError(query);
-  if (rawTextError) {
-    return rawTextError;
-  }
-
   try {
     const { stmts } = parseSync(query);
 
     for (const stmtWrapper of stmts) {
       const stmt = stmtWrapper.stmt as Record<string, unknown>;
       const [stmtType, data] = Object.entries(stmt)[0] as [string, Record<string, unknown>];
+
+      if (mentionsSetConfig(stmt)) {
+        return 'Changing SQL session configuration is not allowed: set_config cannot be used in a function name, function body or string.';
+      }
 
       if (DATABASE_MANAGEMENT_STATEMENTS.has(stmtType)) {
         return 'Query contains restricted operations';
