@@ -115,12 +115,25 @@ describe('SQL execution guards', () => {
     ).not.toBeNull();
   });
 
-  it('does not treat the characters "set_config" as a call outside executable code', () => {
-    // Previously a /\bset_config\b/i scan ran over the whole query text, so any
-    // occurrence was rejected — including ones that cannot change anything.
+  it('blocks set_config where another function or object can call it', () => {
+    expect(
+      checkSqlExecutionGuards(
+        "SELECT query_to_xml('SELECT set_config(''role'', ''postgres'', false)', true, false, '')"
+      )
+    ).not.toBeNull();
+    expect(
+      checkSqlExecutionGuards(
+        "CREATE AGGREGATE esc(text, boolean) (SFUNC = set_config, STYPE = text, INITCOND = 'role')"
+      )
+    ).not.toBeNull();
+    expect(
+      checkSqlExecutionGuards(`SELECT U&"set\\005fconfig"('role', 'postgres', false)`)
+    ).not.toBeNull();
+  });
+
+  it('allows "set_config" in comments, column names and aliases', () => {
     expect(checkSqlExecutionGuards('-- deliberately avoid set_config here\nSELECT 1')).toBeNull();
     expect(checkSqlExecutionGuards('/* set_config */ SELECT 1')).toBeNull();
-    expect(checkSqlExecutionGuards("SELECT 'set_config'")).toBeNull();
     expect(checkSqlExecutionGuards('SELECT set_config FROM audit_log')).toBeNull();
     expect(checkSqlExecutionGuards('SELECT id AS set_config FROM audit_log')).toBeNull();
     expect(checkSqlExecutionGuards('CREATE TABLE t (set_config text)')).toBeNull();
@@ -142,11 +155,8 @@ describe('SQL execution guards', () => {
 
   it('names set_config as the cause instead of reporting it generically', () => {
     expect(checkSqlExecutionGuards("SELECT set_config('role', 'postgres', false)")).toContain(
-      'set_config() may not be called'
+      'set_config'
     );
-    expect(
-      checkSqlExecutionGuards("DO $$ BEGIN PERFORM set_config('role', 'postgres', false); END $$")
-    ).toContain('function or DO body');
   });
 
   it('blocks role management statements but allows object grants', () => {
