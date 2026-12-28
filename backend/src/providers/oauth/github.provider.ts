@@ -184,6 +184,7 @@ export class GitHubOAuthProvider implements OAuthProvider {
           Authorization: `Bearer ${accessToken}`,
         },
         params: { per_page: 100 },
+        timeout: 5000,
       });
       if (Array.isArray(response.data)) {
         emails = response.data;
