@@ -291,11 +291,13 @@ router.get('/:key/callback', async (req: Request, res: Response, next: NextFunct
       oauthUser.email,
       oauthUser.userName,
       oauthUser.avatarUrl,
-      oauthUser.identityData
+      oauthUser.identityData,
+      { emailVerified: oauthUser.emailVerified }
     );
 
     const exchangeCode = oAuthPKCEService.createCode({
       userId: session.user.id,
+      sessionVersion: session.sessionVersion,
       codeChallenge: stateData.codeChallenge,
       provider: key,
     });
@@ -319,7 +321,13 @@ router.get('/:key/callback', async (req: Request, res: Response, next: NextFunct
           (await authConfigService.validateRedirectUrl(stateData.redirectUri))
         ) {
           const errorUrl = new URL(stateData.redirectUri);
-          errorUrl.searchParams.set('error', 'Authentication failed');
+          // 4xx AppErrors are written for the end user; anything else stays generic
+          errorUrl.searchParams.set(
+            'error',
+            error instanceof AppError && error.statusCode < 500
+              ? error.message
+              : 'Authentication failed'
+          );
           return res.redirect(errorUrl.toString());
         }
       } catch {

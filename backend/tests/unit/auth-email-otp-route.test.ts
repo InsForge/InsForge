@@ -124,7 +124,7 @@ describe('email OTP auth routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.sendSignInOTP.mockResolvedValue(undefined);
-    mocks.signInWithOTP.mockResolvedValue({ ...SESSION });
+    mocks.signInWithOTP.mockResolvedValue({ ...SESSION, sessionVersion: 3 });
     mocks.login.mockResolvedValue({ ...SESSION });
     mocks.generateRefreshToken.mockReturnValue('refresh-token');
     mocks.generateRefreshTokenWithCsrf.mockReturnValue({
@@ -157,8 +157,14 @@ describe('email OTP auth routes', () => {
       csrfToken: 'csrf-token',
     });
     expect(mocks.signInWithOTP).toHaveBeenCalledWith('user@example.com', '123456', 'Ada');
+    expect(response.body).not.toHaveProperty('sessionVersion');
     expect(mocks.verifyOTPRequest).toHaveBeenCalledOnce();
-    expect(mocks.generateRefreshTokenWithCsrf).toHaveBeenCalledWith(SESSION.user.id, 'user');
+    expect(mocks.generateRefreshTokenWithCsrf).toHaveBeenCalledWith(
+      SESSION.user.id,
+      'user',
+      undefined,
+      3
+    );
   });
 
   it('returns a refresh token in the body for native OTP clients', async () => {
@@ -170,7 +176,7 @@ describe('email OTP auth routes', () => {
     );
 
     expect(response.body).toMatchObject({ refreshToken: 'refresh-token' });
-    expect(mocks.generateRefreshToken).toHaveBeenCalledWith(SESSION.user.id, 'user');
+    expect(mocks.generateRefreshToken).toHaveBeenCalledWith(SESSION.user.id, 'user', undefined, 3);
   });
 
   it('keeps password sessions backward compatible without method or OTP rate limiting', async () => {

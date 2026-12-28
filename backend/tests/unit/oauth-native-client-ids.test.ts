@@ -97,6 +97,19 @@ describe('OAuthConfigService native client IDs', () => {
     expect(insertCall?.[1]?.[2]).toEqual(['com.example.ios', 'com.example.ipados']);
   });
 
+  it('requests an ID token with an email by default for Microsoft', async () => {
+    mocks.client.query.mockImplementation(async (sql: string) => ({
+      rows: sql.includes('INSERT INTO auth.oauth_configs') ? [{ provider: 'microsoft' }] : [],
+    }));
+
+    await service.createConfig({ provider: 'microsoft', clientId: 'client-id' });
+
+    const insertCall = mocks.client.query.mock.calls.find(
+      ([sql]) => typeof sql === 'string' && sql.includes('INSERT INTO auth.oauth_configs')
+    );
+    expect(insertCall?.[1]).toContainEqual(['openid', 'email', 'profile', 'User.Read']);
+  });
+
   it('updates native client IDs independently of browser credentials', async () => {
     mocks.client.query.mockImplementation(async (sql: string) => {
       if (sql.includes('SELECT id, secret_id')) {
