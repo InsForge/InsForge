@@ -156,7 +156,7 @@ describe('AuthService native ID-token sign-in', () => {
       'First Sign In Name',
       '',
       expect.objectContaining({ sub: 'apple-subject', is_private_email: true }),
-      { requireEmailForNewAccount: true }
+      { emailVerified: true, requireEmailForNewAccount: true }
     );
   });
 
@@ -256,12 +256,20 @@ describe('AuthService native ID-token sign-in', () => {
 
   it('links Apple identities to case-variant existing emails', async () => {
     const existingUserId = '00000000-0000-4000-8000-000000000002';
-    mocks.pool.query
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({
-        rows: [{ id: existingUserId, email: 'Relay@Example.com' }],
-      })
-      .mockResolvedValue({ rows: [] });
+    mocks.pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [{ id: existingUserId, email: 'Relay@Example.com' }],
+    });
+    const client = {
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => ({
+        rows: sql.includes('FOR UPDATE')
+          ? [{ email_verified: true }]
+          : sql.includes('INSERT INTO auth.user_providers')
+            ? [{ user_id: existingUserId }]
+            : [],
+      })),
+    };
+    mocks.pool.connect.mockResolvedValue(client);
     vi.spyOn(service, 'getUserById').mockResolvedValue({
       id: existingUserId,
       email: 'Relay@Example.com',
@@ -279,21 +287,22 @@ describe('AuthService native ID-token sign-in', () => {
       'Apple User',
       '',
       { sub: 'apple-subject', email: 'relay@example.com' },
-      { requireEmailForNewAccount: true }
+      { emailVerified: true, requireEmailForNewAccount: true }
     );
 
     expect(mocks.pool.query.mock.calls[1]?.[0]).toContain('lower(email) = lower($1)');
     expect(mocks.pool.query.mock.calls[1]?.[1]).toEqual(['relay@example.com']);
-    expect(mocks.pool.query).toHaveBeenCalledWith(
+    expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO auth.user_providers'),
       expect.arrayContaining([existingUserId, 'apple', 'apple-subject'])
     );
   });
 
-  it('keeps Google ID-token sign-in behavior unchanged', async () => {
+  it('passes the Google email verification claim on', async () => {
     mocks.verifyGoogleIdToken.mockResolvedValue({
       sub: 'google-subject',
       email: 'google@example.com',
+      email_verified: true,
       name: 'Google User',
       picture: 'https://example.com/avatar.png',
     });
@@ -308,7 +317,7 @@ describe('AuthService native ID-token sign-in', () => {
       'Google User',
       'https://example.com/avatar.png',
       expect.objectContaining({ sub: 'google-subject' }),
-      undefined
+      { emailVerified: true }
     );
   });
 });

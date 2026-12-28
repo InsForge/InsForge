@@ -1,4 +1,4 @@
-import { describe, beforeAll, afterAll, it, expect } from 'vitest';
+import { describe, beforeAll, afterAll, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,6 +153,64 @@ describe('backup round-trip', () => {
 
     await svc.deleteBackup(backup.id);
     await expect(fs.stat(artifactPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 180_000);
+});
+
+describe('restoring a backup from before auth.users.session_version', () => {
+  const hasColumn = async () =>
+    (
+      await dbManager.getPool().query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'auth' AND table_name = 'users'
+           AND column_name = 'session_version'`
+      )
+    ).rows.length === 1;
+
+  it('adds the column, so that users can sign in without a restart', async () => {
+    const pool = dbManager.getPool();
+    await pool.query(
+      `INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'old@example.com')`
+    );
+    await pool.query('ALTER TABLE auth.users DROP COLUMN session_version');
+    const backup = await svc.createBackup({ name: 'old-schema' }, 'integration-test');
+    expect((await waitForBackupCompletion(backup.id)).status).toBe('completed');
+
+    await svc.restoreBackup(backup.id);
+
+    expect(await hasColumn()).toBe(true);
+    const { rows } = await pool.query(
+      `SELECT session_version FROM auth.users WHERE email = 'old@example.com'`
+    );
+    expect(rows).toEqual([{ session_version: 0 }]);
+    await svc.deleteBackup(backup.id);
+  }, 180_000);
+
+  it('keeps the backup list and says what to do if the column cannot be added', async () => {
+    const pool = dbManager.getPool();
+    await pool.query('ALTER TABLE auth.users DROP COLUMN session_version');
+    const backup = await svc.createBackup({ name: 'old-schema-2' }, 'integration-test');
+    expect((await waitForBackupCompletion(backup.id)).status).toBe('completed');
+    const query = pool.query.bind(pool);
+    const spy = vi
+      .spyOn(pool, 'query')
+      .mockImplementation(((sql: string, ...rest: unknown[]) =>
+        /ADD COLUMN IF NOT EXISTS session_version/.test(sql)
+          ? Promise.reject(new Error('no'))
+          : (query as (...args: unknown[]) => unknown)(sql, ...rest)) as typeof pool.query);
+
+    try {
+      await expect(svc.restoreBackup(backup.id)).rejects.toMatchObject({
+        statusCode: 500,
+        message: expect.stringContaining('Restart the backend'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await readBackupRow(backup.id)).status).toBe('completed');
+    await svc.restoreBackup(backup.id);
+    expect(await hasColumn()).toBe(true);
+    await svc.deleteBackup(backup.id);
   }, 180_000);
 });
 

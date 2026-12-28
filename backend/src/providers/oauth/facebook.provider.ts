@@ -178,6 +178,9 @@ export class FacebookOAuthProvider implements OAuthProvider {
       provider: 'facebook',
       providerId: facebookUserInfo.id,
       email,
+      // The Graph API does not say whether `email` is verified; its deprecated `verified`
+      // field is about the account, not the address.
+      emailVerified: false,
       userName,
       avatarUrl,
       identityData: facebookUserInfo,
@@ -205,6 +208,8 @@ export class FacebookOAuthProvider implements OAuthProvider {
       provider: 'facebook',
       providerId,
       email,
+      // Same as the direct callback: Facebook gives no evidence, whatever the payload says
+      emailVerified: false,
       userName,
       avatarUrl,
       identityData: payloadData,
