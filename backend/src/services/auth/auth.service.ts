@@ -658,6 +658,43 @@ export class AuthService {
   }
 
   /**
+   * Mark an account verified after its verification email was used. Provider links on an
+   * account that was not verified never proved the address, so they go, and with them the
+   * sessions they may have opened. The password stays: a new user has just chosen it.
+   * Emit `sessionEvents` 'revoked' after commit if `endedSessions` is true.
+   */
+  private async verifyByEmail(
+    client: PoolClient,
+    email: string
+  ): Promise<{ userId: string; endedSessions: boolean }> {
+    const locked = await client.query(
+      'SELECT id, email_verified FROM auth.users WHERE email = $1 FOR UPDATE',
+      [email]
+    );
+    if (!locked.rows.length) {
+      throw new Error('User not found');
+    }
+    const { id: userId, email_verified: wasVerified } = locked.rows[0];
+    if (wasVerified) {
+      return { userId, endedSessions: false };
+    }
+
+    const removed = await client.query('DELETE FROM auth.user_providers WHERE user_id = $1', [
+      userId,
+    ]);
+    const endedSessions = (removed.rowCount ?? 0) > 0;
+    await client.query(
+      `UPDATE auth.users
+       SET email_verified = true,
+           session_version = session_version + $2,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId, endedSessions ? 1 : 0]
+    );
+    return { userId, endedSessions };
+  }
+
+  /**
    * Verify email with numeric code
    * Verifies the email OTP code and updates the account in a single transaction
    */
@@ -665,26 +702,20 @@ export class AuthService {
     // AuthOTPService owns the transaction: the code is consumed atomically with
     // the email-verification update, and the attempt counter is committed even
     // when verification fails.
+    let endedSessions = false;
     const userId = await AuthOTPService.getInstance().consumeNumericOTP(
       email,
       OTPPurpose.VERIFY_EMAIL,
       verificationCode,
       async (client): Promise<string> => {
-        const result = await client.query(
-          `UPDATE auth.users
-           SET email_verified = true, updated_at = NOW()
-           WHERE email = $1
-           RETURNING id`,
-          [email]
-        );
-
-        if (result.rows.length === 0) {
-          throw new Error('User not found');
-        }
-
-        return result.rows[0].id;
+        const verified = await this.verifyByEmail(client, email);
+        endedSessions = verified.endedSessions;
+        return verified.userId;
       }
     );
+    if (endedSessions) {
+      sessionEvents.emit('revoked', userId);
+    }
 
     // Fetch full user record with provider data
     const dbUser = await this.getUserById(userId);
@@ -715,23 +746,14 @@ export class AuthService {
         client
       );
 
-      // Update account email verification status
-      const result = await client.query(
-        `UPDATE auth.users
-         SET email_verified = true, updated_at = NOW()
-         WHERE email = $1
-         RETURNING id`,
-        [email]
-      );
-
-      if (result.rows.length === 0) {
-        throw new Error('User not found');
-      }
+      const { userId, endedSessions } = await this.verifyByEmail(client, email);
 
       await client.query('COMMIT');
+      if (endedSessions) {
+        sessionEvents.emit('revoked', userId);
+      }
 
       // Fetch full user record with provider data
-      const userId = result.rows[0].id;
       const dbUser = await this.getUserById(userId);
       if (!dbUser) {
         throw new Error('User not found after verification');

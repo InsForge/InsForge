@@ -39,6 +39,7 @@ let pkce: PKCEServiceType;
 let sockets: SocketManagerType;
 let createSignInCode: (email: string) => Promise<string>;
 let createResetToken: (email: string, delivery: 'link' | 'code') => Promise<string>;
+let createVerifyToken: (email: string, delivery: 'link' | 'code') => Promise<string>;
 
 let counter = 0;
 const newEmail = () => `user${++counter}@example.com`;
@@ -180,6 +181,15 @@ beforeAll(async () => {
     const { otp } = await otps.createEmailOTP(email, OTPPurpose.RESET_PASSWORD);
     return (await otps.exchangeCodeForToken(email, OTPPurpose.RESET_PASSWORD, otp)).token;
   };
+  createVerifyToken = async (email, delivery) =>
+    (
+      await AuthOTPService.getInstance().createEmailOTP(
+        email,
+        OTPPurpose.VERIFY_EMAIL,
+        delivery === 'link' ? OTPType.HASH_TOKEN : OTPType.NUMERIC_CODE,
+        { redirectTo: 'https://app.example.com/' }
+      )
+    ).otp;
 
   const app = express();
   app.set('trust proxy', true);
@@ -533,5 +543,65 @@ describe('session tokens', () => {
     );
 
     expect((await refresh(legacy)).status).toBe(200);
+  });
+});
+
+/** The ordinary verification email. Returns the new session, which only the code gives. */
+async function verifyEmail(email: string, delivery: 'link' | 'code') {
+  const token = await createVerifyToken(email, delivery);
+  if (delivery === 'code') {
+    return call('POST', '/email/verify', { email, otp: token });
+  }
+  const response = await fetch(`${baseUrl}/email/verify-link?token=${token}`, {
+    redirect: 'manual',
+    headers: { 'x-forwarded-for': `10.9.0.${++clientIp & 255}` },
+  });
+  expect(response.headers.get('location')).toContain('insforge_status=success');
+}
+
+describe.each(['link', 'code'] as const)('verification email with a %s', (delivery) => {
+  it('removes provider links that never proved the address, and their sessions', async () => {
+    const email = newEmail();
+    const earlier = (await exchange(await callbackCode('microsoft', `m-${email}`, email, false)))
+      .body;
+    const pendingCode = await callbackCode('microsoft', `m-${email}`, email, false);
+    const socket = await connectSocket(earlier.accessToken);
+
+    const owner = await verifyEmail(email, delivery);
+
+    expect(await providersOf(earlier.user.id)).toEqual([]);
+    expect((await refresh(earlier.refreshToken)).status).toBe(401);
+    expect((await exchange(pendingCode)).status).toBe(400);
+    await socket.closed;
+    await expect(signInWithProvider('microsoft', `m-${email}`, email, false)).rejects.toMatchObject(
+      { statusCode: 409 }
+    );
+    expect(await row(email)).toMatchObject({ id: earlier.user.id, email_verified: true });
+    if (owner) {
+      expect((await refresh(owner.body.refreshToken)).status).toBe(200);
+    }
+  });
+
+  it('keeps the password and sessions of a user who signed up with a password', async () => {
+    const email = newEmail();
+    const earlier = await register(email);
+
+    await verifyEmail(email, delivery);
+
+    expect((await row(email)).email_verified).toBe(true);
+    expect((await login(email)).status).toBe(200);
+    expect((await refresh(earlier.refreshToken)).status).toBe(200);
+  });
+
+  it('changes nothing on an account that was already verified', async () => {
+    const email = newEmail();
+    const earlier = await register(email);
+    await addProvider(earlier.user.id, 'github', `h-${email}`);
+    await pool.query('UPDATE auth.users SET email_verified = true WHERE email = $1', [email]);
+
+    await verifyEmail(email, delivery);
+
+    expect(await providersOf(earlier.user.id)).toEqual(['github']);
+    expect((await refresh(earlier.refreshToken)).status).toBe(200);
   });
 });
