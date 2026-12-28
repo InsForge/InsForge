@@ -11,6 +11,7 @@ interface UserRow {
   email: string;
   password: string | null;
   email_verified: boolean;
+  session_version?: number;
 }
 interface LinkRow {
   user_id: string;
@@ -123,10 +124,28 @@ async function runSql(sql: string, params: unknown[] = []): Promise<{ rows: unkn
   if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(text)) {
     return { rows: [] };
   }
-  if (text.startsWith('SELECT * FROM auth.user_providers')) {
+  if (text.startsWith('SELECT p.user_id, u.email')) {
     return {
-      rows: links.filter((l) => l.provider === params[0] && l.provider_account_id === params[1]),
+      rows: links
+        .filter((l) => l.provider === params[0] && l.provider_account_id === params[1])
+        .map((l) => ({
+          session_version: 0,
+          ...users.find((u) => u.id === l.user_id),
+          user_id: l.user_id,
+        })),
     };
+  }
+  if (text.startsWith('SELECT email_verified FROM auth.users') && text.endsWith('FOR UPDATE')) {
+    const email = String(params[1]).toLowerCase();
+    return { rows: users.filter((u) => u.id === params[0] && u.email.toLowerCase() === email) };
+  }
+  if (text.startsWith('DELETE FROM auth.user_providers')) {
+    const [userId, provider, accountId] = params;
+    links = links.filter(
+      (l) =>
+        l.user_id !== userId || (l.provider === provider && l.provider_account_id === accountId)
+    );
+    return { rows: [] };
   }
   if (text.startsWith('UPDATE auth.user_providers')) {
     return { rows: [] };
@@ -137,13 +156,17 @@ async function runSql(sql: string, params: unknown[] = []): Promise<{ rows: unkn
   }
   if (text.startsWith('INSERT INTO auth.user_providers')) {
     const [user_id, provider, provider_account_id] = params as string[];
-    if (
-      links.some((l) => l.provider === provider && l.provider_account_id === provider_account_id)
-    ) {
+    const existing = links.find(
+      (l) => l.provider === provider && l.provider_account_id === provider_account_id
+    );
+    if (existing && text.includes('ON CONFLICT')) {
+      return { rows: existing.user_id === user_id ? [{ user_id }] : [] };
+    }
+    if (existing) {
       throw uniqueViolation();
     }
     links.push({ user_id, provider, provider_account_id });
-    return { rows: [] };
+    return { rows: [{ user_id }] };
   }
   if (text.startsWith('INSERT INTO auth.users')) {
     const [id, email, , verified] = params as [string, string, string, boolean | undefined];
@@ -153,13 +176,12 @@ async function runSql(sql: string, params: unknown[] = []): Promise<{ rows: unkn
     users.push({ id, email, password: null, email_verified: verified ?? true });
     return { rows: [] };
   }
-  if (text.startsWith('UPDATE auth.users SET email_verified = true')) {
+  if (text.startsWith('UPDATE auth.users SET password = NULL, email_verified = true')) {
     const user = users.find((u) => u.id === params[0]);
-    const emailMatches =
-      !text.includes('lower(email) = lower($2)') ||
-      user?.email.toLowerCase() === String(params[1]).toLowerCase();
-    if (user && emailMatches) {
+    if (user) {
+      user.password = null;
       user.email_verified = true;
+      user.session_version = (user.session_version ?? 0) + 1;
     }
     return { rows: [] };
   }
@@ -168,6 +190,7 @@ async function runSql(sql: string, params: unknown[] = []): Promise<{ rows: unkn
       rows: users
         .filter((u) => u.id === params[0])
         .map((u) => ({
+          session_version: 0,
           ...u,
           providers: links
             .filter((l) => l.user_id === u.id)
@@ -434,6 +457,7 @@ describe.each(FLOWS)('$name sign-in', ({ name, provider, signIn }) => {
         user: { id: EXISTING_ID, emailVerified: true },
       });
       expect(links).toEqual([{ user_id: EXISTING_ID, provider, provider_account_id: SUBJECT }]);
+      expect(existingUser()).toMatchObject({ password: null, session_version: 1 });
     }
   );
 

@@ -1,3 +1,5 @@
+import type { CreateSessionResponse } from '@insforge/shared-schemas';
+
 // Type definitions for database user records
 
 export interface UserRecord {
@@ -9,9 +11,13 @@ export interface UserRecord {
   is_anonymous: boolean;
   created_at: string;
   updated_at: string;
+  session_version: number;
   password?: string;
   providers?: string;
 }
+
+/** A new session, with the version its refresh token must carry. Not sent to clients. */
+export type UserSession = CreateSessionResponse & { sessionVersion: number };
 
 // OAuth provider data from external providers
 export interface OAuthIdentityData {

@@ -256,12 +256,20 @@ describe('AuthService native ID-token sign-in', () => {
 
   it('links Apple identities to case-variant existing emails', async () => {
     const existingUserId = '00000000-0000-4000-8000-000000000002';
-    mocks.pool.query
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({
-        rows: [{ id: existingUserId, email: 'Relay@Example.com' }],
-      })
-      .mockResolvedValue({ rows: [] });
+    mocks.pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [{ id: existingUserId, email: 'Relay@Example.com' }],
+    });
+    const client = {
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => ({
+        rows: sql.includes('FOR UPDATE')
+          ? [{ email_verified: true }]
+          : sql.includes('INSERT INTO auth.user_providers')
+            ? [{ user_id: existingUserId }]
+            : [],
+      })),
+    };
+    mocks.pool.connect.mockResolvedValue(client);
     vi.spyOn(service, 'getUserById').mockResolvedValue({
       id: existingUserId,
       email: 'Relay@Example.com',
@@ -284,7 +292,7 @@ describe('AuthService native ID-token sign-in', () => {
 
     expect(mocks.pool.query.mock.calls[1]?.[0]).toContain('lower(email) = lower($1)');
     expect(mocks.pool.query.mock.calls[1]?.[1]).toEqual(['relay@example.com']);
-    expect(mocks.pool.query).toHaveBeenCalledWith(
+    expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO auth.user_providers'),
       expect.arrayContaining([existingUserId, 'apple', 'apple-subject'])
     );

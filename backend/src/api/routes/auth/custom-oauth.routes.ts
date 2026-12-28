@@ -297,6 +297,7 @@ router.get('/:key/callback', async (req: Request, res: Response, next: NextFunct
 
     const exchangeCode = oAuthPKCEService.createCode({
       userId: session.user.id,
+      sessionVersion: session.sessionVersion,
       codeChallenge: stateData.codeChallenge,
       provider: key,
     });

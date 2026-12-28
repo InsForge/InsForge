@@ -1,8 +1,9 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { DatabaseManager } from '@/infra/database/database.manager.js';
 import { TokenManager } from '@/infra/security/token.manager.js';
+import { sessionEvents } from '@/infra/security/session-events.js';
 import logger from '@/utils/logger.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { CustomOAuthConfigService } from '@/services/auth/custom-oauth-config.service.js';
@@ -27,6 +28,7 @@ import {
   XUserInfo,
   AppleUserInfo,
   UserRecord,
+  UserSession,
   OAuthUserData,
 } from '@/types/auth.js';
 import { AppError } from '@/utils/errors.js';
@@ -41,13 +43,11 @@ import {
   ERROR_CODES,
   type AuthMetadataSchema,
   type CreateAdminSessionResponse,
-  type CreateSessionResponse,
   type CreateUserResponse,
   type GetPublicAuthConfigResponse,
   type OAuthProvidersSchema,
   type ResetPasswordResponse,
   type UserSchema,
-  type VerifyEmailResponse,
 } from '@insforge/shared-schemas';
 
 /**
@@ -269,6 +269,7 @@ export class AuthService {
       sub: userId,
       email,
       role: 'authenticated',
+      sessionVersion: 0,
     });
 
     return {
@@ -281,7 +282,7 @@ export class AuthService {
   /**
    * User login
    */
-  async login(email: string, password: string): Promise<CreateSessionResponse> {
+  async login(email: string, password: string): Promise<UserSession> {
     const dbUser = await this.getUserByEmail(email);
 
     if (!dbUser || !dbUser.password) {
@@ -306,19 +307,138 @@ export class AuthService {
       );
     }
 
-    const user = this.transformUserRecordToSchema(dbUser);
-    const accessToken = this.tokenManager.generateAccessToken({
-      sub: dbUser.id,
-      email: dbUser.email,
-      role: 'authenticated',
-    });
+    // Read together with the password, so this session ends if the account changes hands
+    // while the password is being checked
+    return this.createSession(dbUser);
+  }
 
-    const response: CreateSessionResponse = {
-      user,
-      accessToken,
+  /**
+   * Issue an access token for a user record that the caller has authenticated.
+   */
+  createSession(dbUser: UserRecord): UserSession {
+    return {
+      user: this.transformUserRecordToSchema(dbUser),
+      accessToken: this.tokenManager.generateAccessToken({
+        sub: dbUser.id,
+        email: dbUser.email,
+        role: 'authenticated',
+        sessionVersion: dbUser.session_version,
+      }),
+      sessionVersion: dbUser.session_version,
     };
+  }
 
-    return response;
+  /**
+   * Hand an unverified account to the person who just proved its email. Whatever could sign
+   * in to it before was never tied to that proof, so it goes: the password, other provider
+   * links and all earlier sessions.
+   *
+   * Call it with the auth.users row locked, and emit `sessionEvents` 'revoked' after commit.
+   */
+  private async takeOverUnverifiedAccount(
+    client: PoolClient,
+    userId: string,
+    keep: { provider: string; providerId: string }
+  ): Promise<void> {
+    await client.query(
+      `DELETE FROM auth.user_providers
+       WHERE user_id = $1 AND NOT (provider = $2 AND provider_account_id = $3)`,
+      [userId, keep.provider, keep.providerId]
+    );
+    await client.query(
+      `UPDATE auth.users
+       SET password = NULL,
+           email_verified = true,
+           session_version = session_version + 1,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [userId]
+    );
+  }
+
+  /**
+   * Link an identity whose provider verified `email` to the account holding that email.
+   */
+  private async linkVerifiedIdentity(
+    userId: string,
+    email: string,
+    provider: string,
+    providerId: string,
+    identityData: unknown
+  ): Promise<void> {
+    const client = await this.getPool().connect();
+    let tookOver = false;
+    try {
+      await client.query('BEGIN');
+
+      const locked = await client.query(
+        `SELECT email_verified FROM auth.users
+         WHERE id = $1 AND lower(email) = lower($2)
+         FOR UPDATE`,
+        [userId, email]
+      );
+      if (!locked.rows.length) {
+        throw this.accountChangedError();
+      }
+      if (!locked.rows[0].email_verified) {
+        await this.takeOverUnverifiedAccount(client, userId, { provider, providerId });
+        tookOver = true;
+      }
+
+      // The same identity can arrive twice at once; it may only ever belong to one user
+      const link = await client.query(
+        `INSERT INTO auth.user_providers (
+           user_id, provider, provider_account_id,
+           provider_data, created_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT (provider, provider_account_id)
+         DO UPDATE SET updated_at = CURRENT_TIMESTAMP
+         WHERE auth.user_providers.user_id = EXCLUDED.user_id
+         RETURNING user_id`,
+        [userId, provider, providerId, JSON.stringify(identityData)]
+      );
+      if (!link.rows.length) {
+        throw this.accountChangedError();
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    if (tookOver) {
+      sessionEvents.emit('revoked', userId);
+    }
+  }
+
+  /**
+   * @param expectedVersion The session version read together with the credential, when the
+   * account could have changed since.
+   */
+  private async createSessionForUser(
+    userId: string,
+    expectedVersion?: number
+  ): Promise<UserSession> {
+    const dbUser = await this.getUserById(userId);
+    if (!dbUser) {
+      throw new Error('User not found after OAuth login');
+    }
+    if (expectedVersion !== undefined && dbUser.session_version !== expectedVersion) {
+      throw this.accountChangedError();
+    }
+    return this.createSession(dbUser);
+  }
+
+  private accountChangedError(): AppError {
+    return new AppError(
+      'This account changed while you were signing in. Please try again.',
+      409,
+      ERROR_CODES.AUTH_UNAUTHORIZED
+    );
   }
 
   /**
@@ -345,14 +465,14 @@ export class AuthService {
    * Verify an email OTP and create a session.
    *
    * OTP consumption and first-time user creation happen in one transaction.
-   * A verified OTP proves email ownership, so pre-existing unverified password
-   * accounts have their password cleared before sign-in.
+   * A verified OTP proves email ownership, so a pre-existing unverified account is
+   * taken over first (see takeOverUnverifiedAccount).
    */
   async signInWithOTP(
     email: string,
     verificationCode: string,
     name?: string
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     const { disableSignup } = await AuthConfigService.getInstance().getAuthConfig();
 
     // AuthOTPService owns the transaction: the code is consumed atomically with
@@ -362,7 +482,7 @@ export class AuthService {
       email,
       OTPPurpose.SIGN_IN,
       verificationCode,
-      async (client): Promise<{ blocked: true } | { userId: string }> => {
+      async (client): Promise<{ blocked: true } | { userId: string; tookOver: boolean }> => {
         // auth.users.email is case-sensitive UNIQUE and OAuth stores emails
         // provider-cased, so case-variant duplicates of one mailbox can exist.
         // Pick deterministically (oldest) instead of an arbitrary matching row.
@@ -377,6 +497,7 @@ export class AuthService {
         );
 
         let userId: string | undefined;
+        let tookOver = false;
         if (!existingUser.rows.length) {
           // The code is already consumed. Signal a blocked signup so the caller
           // rejects after the transaction commits — keeping the send path
@@ -416,15 +537,13 @@ export class AuthService {
           const dbUser = existingUser.rows[0];
           userId = dbUser.id;
 
-          // A verified OTP proves email ownership: clear any password on a
-          // pre-existing unverified account and mark it verified.
+          // A verified OTP proves email ownership
           if (!dbUser.email_verified) {
-            await client.query(
-              `UPDATE auth.users
-               SET password = NULL, email_verified = true, updated_at = NOW()
-               WHERE id = $1`,
-              [userId]
-            );
+            await this.takeOverUnverifiedAccount(client, dbUser.id, {
+              provider: 'email',
+              providerId: email,
+            });
+            tookOver = true;
           }
         }
 
@@ -445,7 +564,7 @@ export class AuthService {
           [userId, email]
         );
 
-        return { userId };
+        return { userId, tookOver };
       }
     );
 
@@ -457,19 +576,16 @@ export class AuthService {
       );
     }
 
+    if (outcome.tookOver) {
+      sessionEvents.emit('revoked', outcome.userId);
+    }
+
     const dbUser = await this.getUserById(outcome.userId);
     if (!dbUser) {
       throw new AppError('Failed to complete sign-in', 500, ERROR_CODES.INTERNAL_ERROR);
     }
 
-    const user = this.transformUserRecordToSchema(dbUser);
-    const accessToken = this.tokenManager.generateAccessToken({
-      sub: dbUser.id,
-      email: dbUser.email,
-      role: 'authenticated',
-    });
-
-    return { user, accessToken };
+    return this.createSession(dbUser);
   }
 
   /**
@@ -543,7 +659,7 @@ export class AuthService {
    * Verify email with numeric code
    * Verifies the email OTP code and updates the account in a single transaction
    */
-  async verifyEmailWithCode(email: string, verificationCode: string): Promise<VerifyEmailResponse> {
+  async verifyEmailWithCode(email: string, verificationCode: string): Promise<UserSession> {
     // AuthOTPService owns the transaction: the code is consumed atomically with
     // the email-verification update, and the attempt counter is committed even
     // when verification fails.
@@ -573,17 +689,7 @@ export class AuthService {
     if (!dbUser) {
       throw new AppError('Failed to complete verification', 500, ERROR_CODES.INTERNAL_ERROR);
     }
-    const user = this.transformUserRecordToSchema(dbUser);
-    const accessToken = this.tokenManager.generateAccessToken({
-      sub: dbUser.id,
-      email: dbUser.email,
-      role: 'authenticated',
-    });
-
-    return {
-      user,
-      accessToken,
-    };
+    return this.createSession(dbUser);
   }
 
   /**
@@ -591,7 +697,7 @@ export class AuthService {
    * Verifies the token (without needing email), looks up the email, and updates the account
    * This is more secure as the email is not exposed in the URL
    */
-  async verifyEmailWithToken(token: string): Promise<VerifyEmailResponse> {
+  async verifyEmailWithToken(token: string): Promise<UserSession> {
     const dbManager = DatabaseManager.getInstance();
     const pool = dbManager.getPool();
     const client = await pool.connect();
@@ -628,17 +734,7 @@ export class AuthService {
       if (!dbUser) {
         throw new Error('User not found after verification');
       }
-      const user = this.transformUserRecordToSchema(dbUser);
-      const accessToken = this.tokenManager.generateAccessToken({
-        sub: dbUser.id,
-        email: dbUser.email,
-        role: 'authenticated',
-      });
-
-      return {
-        user,
-        accessToken,
-      };
+      return this.createSession(dbUser);
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -888,7 +984,7 @@ export class AuthService {
       emailLookupFailed?: boolean;
       requireEmailForNewAccount?: boolean;
     }
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     const pool = this.getPool();
     const providerEmail = email.trim();
     const emailVerified = options?.emailVerified === true && providerEmail !== '';
@@ -902,42 +998,41 @@ export class AuthService {
       );
     }
 
-    // First, try to find existing user by provider ID in auth.user_providers table
+    // First, try to find existing user by provider ID in auth.user_providers table,
+    // together with the account it points to: a link removed a moment later must not yield
+    // a session for the account's new state.
     const accountResult = await pool.query(
-      'SELECT * FROM auth.user_providers WHERE provider = $1 AND provider_account_id = $2',
+      `SELECT p.user_id, u.email, u.email_verified, u.session_version
+       FROM auth.user_providers p
+       JOIN auth.users u ON u.id = p.user_id
+       WHERE p.provider = $1 AND p.provider_account_id = $2`,
       [provider, providerId]
     );
     const account = accountResult.rows[0];
 
     if (account) {
+      // Mark the account verified only if the provider verified the address it holds
+      if (
+        emailVerified &&
+        !account.email_verified &&
+        account.email.toLowerCase() === providerEmail.toLowerCase()
+      ) {
+        await this.linkVerifiedIdentity(
+          account.user_id,
+          providerEmail,
+          provider,
+          providerId,
+          identityData
+        );
+        return this.createSessionForUser(account.user_id);
+      }
+
       // Found existing OAuth user, update last login time
       await pool.query(
         'UPDATE auth.user_providers SET updated_at = CURRENT_TIMESTAMP WHERE provider = $1 AND provider_account_id = $2',
         [provider, providerId]
       );
-
-      // Mark the account verified only if the provider verified the address it holds
-      if (emailVerified) {
-        await pool.query(
-          `UPDATE auth.users SET email_verified = true
-           WHERE id = $1 AND email_verified = false AND lower(email) = lower($2)`,
-          [account.user_id, providerEmail]
-        );
-      }
-
-      const dbUser = await this.getUserById(account.user_id);
-      if (!dbUser) {
-        throw new Error('User not found after OAuth login');
-      }
-
-      const user = this.transformUserRecordToSchema(dbUser);
-      const accessToken = this.tokenManager.generateAccessToken({
-        sub: user.id,
-        email: user.email,
-        role: 'authenticated',
-      });
-
-      return { user, accessToken };
+      return this.createSessionForUser(account.user_id, account.session_version);
     }
 
     if (options?.emailLookupFailed) {
@@ -979,38 +1074,14 @@ export class AuthService {
     }
 
     if (existingUser && emailVerified) {
-      // Found existing user by email, create auth.user_providers record to link OAuth
-      await pool.query(
-        `
-        INSERT INTO auth.user_providers (
-          user_id, provider, provider_account_id,
-          provider_data, created_at, updated_at
-        )
-        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      `,
-        [existingUser.id, provider, providerId, JSON.stringify(identityData)]
+      await this.linkVerifiedIdentity(
+        existingUser.id,
+        providerEmail,
+        provider,
+        providerId,
+        identityData
       );
-
-      // The provider verified this address
-      await pool.query(
-        'UPDATE auth.users SET email_verified = true WHERE id = $1 AND email_verified = false',
-        [existingUser.id]
-      );
-
-      // Fetch updated user data with provider information
-      const dbUser = await this.getUserById(existingUser.id);
-      if (!dbUser) {
-        throw new Error('User not found after linking OAuth provider');
-      }
-
-      const user = this.transformUserRecordToSchema(dbUser);
-      const accessToken = this.tokenManager.generateAccessToken({
-        sub: existingUser.id,
-        email: existingUser.email,
-        role: 'authenticated',
-      });
-
-      return { user, accessToken };
+      return this.createSessionForUser(existingUser.id);
     }
 
     // No existing provider account and no existing user by email — this would
@@ -1079,7 +1150,7 @@ export class AuthService {
       | AppleUserInfo
       | Record<string, unknown>,
     avatarUrl: string
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     const pool = this.getPool();
     const client = await pool.connect();
 
@@ -1124,9 +1195,10 @@ export class AuthService {
         sub: userId,
         email,
         role: 'authenticated',
+        sessionVersion: 0,
       });
 
-      return { user, accessToken };
+      return { user, accessToken, sessionVersion: 0 };
     } catch (error) {
       await client.query('ROLLBACK');
       // Postgres unique_violation: a concurrent request created this account first
@@ -1249,7 +1321,7 @@ export class AuthService {
   async handleOAuthCallback(
     provider: OAuthProvidersSchema,
     payload: { code?: string; token?: string; state?: string }
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     let userData: OAuthUserData;
 
     switch (provider) {
@@ -1307,7 +1379,7 @@ export class AuthService {
   async handleSharedCallback(
     provider: OAuthProvidersSchema,
     payloadData: Record<string, unknown>
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     let userData: OAuthUserData;
 
     switch (provider) {
@@ -1361,7 +1433,7 @@ export class AuthService {
     provider: 'google' | 'apple',
     idToken: string,
     options?: { nonce?: string; name?: string }
-  ): Promise<CreateSessionResponse> {
+  ): Promise<UserSession> {
     let userData: OAuthUserData;
 
     switch (provider) {
@@ -1486,6 +1558,7 @@ export class AuthService {
         u.is_anonymous,
         u.created_at,
         u.updated_at,
+        u.session_version,
         u.password,
         STRING_AGG(DISTINCT a.provider, ',') as providers
       FROM auth.users u
@@ -1515,6 +1588,7 @@ export class AuthService {
         u.is_anonymous,
         u.created_at,
         u.updated_at,
+        u.session_version,
         u.password,
         STRING_AGG(DISTINCT a.provider, ',') as providers
       FROM auth.users u
@@ -1581,6 +1655,7 @@ export class AuthService {
         u.is_anonymous,
         u.created_at,
         u.updated_at,
+        u.session_version,
         u.password,
         STRING_AGG(DISTINCT a.provider, ',') as providers
       FROM auth.users u

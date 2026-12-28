@@ -1,6 +1,8 @@
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import logger from '@/utils/logger.js';
+import { DatabaseManager } from '@/infra/database/database.manager.js';
+import { sessionEvents } from '@/infra/security/session-events.js';
 import { TokenManager } from '@/infra/security/token.manager.js';
 import { ServerEvents, ClientEvents, SocketMetadata, NotificationPayload } from '@/types/socket.js';
 import {
@@ -59,6 +61,7 @@ export class SocketManager {
 
     this.setupConnectionHandlers();
     this.setupMiddleware();
+    sessionEvents.on('revoked', this.disconnectUser);
 
     logger.info('Socket.IO server initialized');
   }
@@ -148,6 +151,7 @@ export class SocketManager {
           role: payload.role,
         };
         socket.data.presenceType = 'user';
+        socket.data.sessionVersion = payload.sessionVersion;
 
         next();
       } catch (error) {
@@ -177,6 +181,9 @@ export class SocketManager {
 
     this.io.on('connection', (socket: Socket) => {
       this.onSocketConnect(socket);
+      // After registration, so that a session ending right now is caught here or by
+      // disconnectUser
+      void this.disconnectIfSessionEnded(socket);
 
       // Setup event listeners
       this.setupClientEventHandlers(socket);
@@ -214,6 +221,40 @@ export class SocketManager {
       role: metadata.role,
     });
   }
+
+  /**
+   * A connection outlives the access token that opened it, so check the token's session here.
+   * Tokens without a version (third-party ones) have no session of ours to check.
+   */
+  private async disconnectIfSessionEnded(socket: Socket): Promise<void> {
+    const { user, sessionVersion } = socket.data;
+    if (sessionVersion === undefined) {
+      return;
+    }
+    try {
+      const result = await DatabaseManager.getInstance()
+        .getPool()
+        .query('SELECT session_version FROM auth.users WHERE id = $1', [user.id]);
+      if (result.rows[0]?.session_version === sessionVersion) {
+        return;
+      }
+      logger.info('Disconnecting socket of an ended session', { socketId: socket.id });
+    } catch (error) {
+      logger.error('Could not check the session of a socket', { socketId: socket.id, error });
+    }
+    socket.disconnect(true);
+  }
+
+  /**
+   * Close all connections of a user whose earlier sessions have ended
+   */
+  private disconnectUser = (userId: string): void => {
+    for (const [socketId, metadata] of [...this.socketMetadata]) {
+      if (metadata.userId === userId) {
+        this.io?.sockets.sockets.get(socketId)?.disconnect(true);
+      }
+    }
+  };
 
   /**
    * Handle socket disconnection
@@ -634,6 +675,7 @@ export class SocketManager {
    * Gracefully close the Socket.IO server
    */
   close(): void {
+    sessionEvents.off('revoked', this.disconnectUser);
     if (this.io) {
       // Notify all clients about server shutdown
       this.broadcastToAll(ServerEvents.NOTIFICATION, {

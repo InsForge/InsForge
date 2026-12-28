@@ -188,9 +188,19 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
     // No provider account but user exists by email — linking, not new signup
     mockPool.query
       .mockResolvedValueOnce({ rows: [] }) // user_providers lookup
-      .mockResolvedValueOnce({ rows: [FAKE_DB_USER] }) // email lookup
-      .mockResolvedValueOnce({ rows: [] }) // INSERT user_providers
-      .mockResolvedValueOnce({ rows: [] }); // UPDATE email_verified
+      .mockResolvedValueOnce({ rows: [FAKE_DB_USER] }); // email lookup
+    // The link itself runs in a transaction
+    const client = {
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => ({
+        rows: sql.includes('FOR UPDATE')
+          ? [{ email_verified: true }]
+          : sql.includes('INSERT INTO auth.user_providers')
+            ? [{ user_id: FAKE_DB_USER.id }]
+            : [],
+      })),
+    };
+    mockPool.connect.mockResolvedValue(client);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     vi.spyOn(authService as any, 'getUserById').mockResolvedValue(FAKE_DB_USER);

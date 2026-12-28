@@ -265,7 +265,7 @@ The response uses the same session shape and `client_type` behavior as password 
 <Note>
 - Codes expire after 5 minutes, can be used once, and are consumed after three failed attempts.
 - InsForge does not create a user when the code is sent. If the email is new, a verified passwordless user is created only after successful verification.
-- Verifying a code for an existing unverified account clears its stored password, leaving the account passwordless.
+- Verifying a code for an existing unverified account removes its password and other linked providers and ends its earlier sessions. See [Email verification and account linking](#email-verification-and-account-linking).
 - If public signups are disabled, an existing user can still sign in. A valid code for an unknown email is consumed and returns HTTP 403.
 </Note>
 
@@ -920,6 +920,8 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
 | Not verified or missing (custom providers and Microsoft with shared keys must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
+
+An account whose email is still unverified is reset when its email is confirmed by a provider sign-in that verifies the address, or by an email code sign-in. The account keeps its ID and data, but its password and other linked providers are removed and its earlier sessions end. Refresh tokens stop working immediately; an access token that was already issued remains valid until it expires, at most 15 minutes. The user can set a new password through the password reset flow. Accounts that are already verified are not affected.
 
 If the project disables signups, no new user is created and sign-in fails in both "no match" cases.
 
