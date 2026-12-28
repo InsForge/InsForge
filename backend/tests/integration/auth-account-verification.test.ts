@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Pool as PgPool } from 'pg';
 import type { AuthService as AuthServiceType } from '../../src/services/auth/auth.service.js';
 import type { OAuthPKCEService as PKCEServiceType } from '../../src/services/auth/oauth-pkce.service.js';
@@ -413,7 +413,6 @@ describe.each(['link', 'code'] as const)('password reset by emailed %s', (delive
     const earlier = await register(email);
     await addProvider(earlier.user.id, 'github', `h-${email}`);
     await pool.query('UPDATE auth.users SET email_verified = true WHERE email = $1', [email]);
-
     const socket = await connectSocket(earlier.accessToken);
 
     expect((await resetPassword(email, delivery)).status).toBe(200);
@@ -422,6 +421,97 @@ describe.each(['link', 'code'] as const)('password reset by emailed %s', (delive
     expect((await refresh(earlier.refreshToken)).status).toBe(401);
     await socket.closed;
     expect((await login(email, NEW_PASSWORD)).status).toBe(200);
+  });
+});
+
+/** Sets whether the project requires verified emails; without a row it does not. */
+async function requireVerification(required: boolean) {
+  await pool.query('DELETE FROM auth.config');
+  await pool.query('INSERT INTO auth.config (require_email_verification) VALUES ($1)', [required]);
+}
+
+describe('new identity whose provider did not verify the email', () => {
+  afterEach(() => requireVerification(false));
+
+  it('signs in at once with the claimed address, unverified and in the form sign-up uses', async () => {
+    const email = newEmail();
+
+    const { user } = await signInWithProvider(
+      'microsoft',
+      `m-${email}`,
+      email.toUpperCase(),
+      false
+    );
+
+    expect(user).toMatchObject({ email, emailVerified: false });
+  });
+
+  it('gives no hold on the address: its owner takes the account over', async () => {
+    const email = newEmail();
+    const earlier = (await exchange(await callbackCode('microsoft', `m-${email}`, email, false)))
+      .body;
+
+    const owner = await signInWithProvider('google', `g-${email}`, email);
+
+    expect(owner.user).toMatchObject({ id: earlier.user.id, emailVerified: true });
+    expect(await providersOf(earlier.user.id)).toEqual(['google']);
+    expect((await refresh(earlier.refreshToken)).status).toBe(401);
+  });
+
+  it.each(['', 'not-an-email', 'bob@users.noreply.x.local', 'a@users.noreply.oauth.local'])(
+    'gets a generated address instead of the unusable claim %j',
+    async (claimed) => {
+      const { user } = await signInWithProvider('facebook', `f-${++counter}`, claimed, false);
+
+      expect(user).toMatchObject({
+        email: `${user.id}@users.noreply.oauth.local`,
+        emailVerified: false,
+      });
+    }
+  );
+
+  it.each([true, false])(
+    'is refused if an account has the address (that account verified: %s)',
+    async (verified) => {
+      const email = newEmail();
+      const { user } = await register(email);
+      await pool.query('UPDATE auth.users SET email_verified = $2 WHERE id = $1', [
+        user.id,
+        verified,
+      ]);
+      const before = await row(email);
+
+      await expect(
+        signInWithProvider('microsoft', `m-${email}`, email, false)
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining('Sign in with your existing method'),
+      });
+
+      expect(await row(email)).toEqual(before);
+      expect(await providersOf(user.id)).toEqual([]);
+    }
+  );
+
+  it('is refused if the project requires verified emails', async () => {
+    await requireVerification(true);
+    const email = newEmail();
+
+    await expect(signInWithProvider('microsoft', `m-${email}`, email, false)).rejects.toMatchObject(
+      { statusCode: 403 }
+    );
+
+    expect(await row(email)).toBeUndefined();
+  });
+
+  it('keeps signing in after the project starts to require verified emails', async () => {
+    const email = newEmail();
+    const { user } = await signInWithProvider('microsoft', `m-${email}`, email, false);
+    await requireVerification(true);
+
+    const again = await signInWithProvider('microsoft', `m-${email}`, email, false);
+
+    expect(again.user).toMatchObject({ id: user.id, emailVerified: false });
   });
 });
 

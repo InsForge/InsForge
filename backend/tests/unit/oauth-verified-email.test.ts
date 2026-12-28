@@ -722,19 +722,16 @@ describe('when the provider cannot be asked whether the email is verified', () =
 describe('new accounts without a verified email', () => {
   const NEW_EMAIL = 'new@example.com';
 
-  it('are created unverified, without taking the claimed address', async () => {
-    const { user, accessToken } = await service.handleSharedCallback('microsoft', {
+  it('are created unverified with the claimed address', async () => {
+    const { user } = await service.handleSharedCallback('microsoft', {
       providerId: SUBJECT,
-      email: NEW_EMAIL,
+      email: 'New@Example.com',
     });
 
-    expect(user.emailVerified).toBe(false);
-    expect(user.email).toBe(`${user.id}@users.noreply.oauth.local`);
-    expect(accessToken).not.toContain(NEW_EMAIL);
-    expect(users.some((u) => u.email === NEW_EMAIL)).toBe(false);
+    expect(user).toMatchObject({ email: NEW_EMAIL, emailVerified: false });
   });
 
-  it('do not receive a later sign-in that proves the address', async () => {
+  it('go to whoever proves the address later, without the first identity', async () => {
     const first = await service.handleSharedCallback('microsoft', {
       providerId: SUBJECT,
       email: NEW_EMAIL,
@@ -745,8 +742,10 @@ describe('new accounts without a verified email', () => {
       emailVerified: true,
     });
 
-    expect(owner.user).toMatchObject({ email: NEW_EMAIL, emailVerified: true });
-    expect(owner.user.id).not.toBe(first.user.id);
+    expect(owner.user).toMatchObject({ id: first.user.id, emailVerified: true });
+    expect(links.filter((l) => l.user_id === first.user.id).map((l) => l.provider)).toEqual([
+      'google',
+    ]);
   });
 
   it('get separate accounts when the provider sends no email', async () => {

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import type { Pool, PoolClient } from 'pg';
 import { DatabaseManager } from '@/infra/database/database.manager.js';
 import { TokenManager } from '@/infra/security/token.manager.js';
+import { generatedEmail, normalizeClaimedEmail } from '@/services/auth/provider-email.js';
 import { sessionEvents } from '@/infra/security/session-events.js';
 import logger from '@/utils/logger.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
@@ -967,7 +968,7 @@ export class AuthService {
    *
    * `emailVerified` must be true only when the provider explicitly asserted that `email`
    * is verified; it defaults to false. Only a verified email can select an existing
-   * account or be stored as a new account's address.
+   * account or mark one verified.
    *
    * With `emailLookupFailed`, only an already-linked identity can sign in: choosing an
    * account for a new one is permanent, so it waits until the provider can be asked.
@@ -996,8 +997,9 @@ export class AuthService {
     }
   ): Promise<UserSession> {
     const pool = this.getPool();
-    const providerEmail = email.trim();
-    const emailVerified = options?.emailVerified === true && providerEmail !== '';
+    const emailVerified = options?.emailVerified === true && email.trim() !== '';
+    const providerEmail =
+      emailVerified || options?.emailIsPlaceholder ? email.trim() : normalizeClaimedEmail(email);
 
     // Without a provider ID, different people would share one identity
     if (!providerId) {
@@ -1117,14 +1119,11 @@ export class AuthService {
       );
     }
 
-    // An unverified address may belong to someone else, so it must not become the
-    // account's email: it would reserve that address, and appear in access tokens, on the
-    // provider's word alone. Such accounts get a unique undeliverable address instead;
-    // what the provider reported stays in auth.user_providers.provider_data.
+    // An unverified address is stored only when the project accepts unverified emails, as
+    // for password sign-up. It gives no hold on the address: whoever proves it later takes
+    // the account over (see takeOverUnverifiedAccount).
     const userId = crypto.randomUUID();
-    const canUseProviderEmail = emailVerified || (options?.emailIsPlaceholder && !existingUser);
-    const accountEmail =
-      canUseProviderEmail && providerEmail ? providerEmail : `${userId}@users.noreply.oauth.local`;
+    const accountEmail = providerEmail && !existingUser ? providerEmail : generatedEmail(userId);
 
     // Create new user with OAuth data
     return this.createThirdPartyUser(
