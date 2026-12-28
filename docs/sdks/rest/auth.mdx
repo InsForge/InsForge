@@ -720,6 +720,8 @@ curl -X POST "https://your-app.insforge.app/api/auth/email/reset-password" \
 }
 ```
 
+A completed reset ends all earlier sessions of the user. The response contains no new session, so the user signs in with the new password.
+
 ---
 
 ## Native ID Token Sign-In
@@ -919,11 +921,20 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, matches an existing user | The provider is linked to that user, and the user's email is marked verified. |
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
-| Not verified or missing (custom providers and Microsoft with shared keys must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
+| Not verified, no match | A new user is created with that address and `emailVerified: false`. If the project requires email verification, sign-in fails instead. |
+| Missing (custom providers and Microsoft with shared keys must return an email) | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
 
-An account whose email is still unverified is reset when its email is confirmed by a provider sign-in that verifies the address, or by an email code sign-in. The account keeps its ID and data, but its password and other linked providers are removed and its earlier sessions end. Refresh tokens stop working immediately; an access token that was already issued remains valid until it expires, at most 15 minutes. The user can set a new password through the password reset flow. Accounts that are already verified are not affected.
+Emails are matched without regard to case. Addresses with non-ASCII characters have to be identical.
 
-If the project disables signups, no new user is created and sign-in fails in both "no match" cases.
+<Warning>
+`emailVerified: false` means nobody has confirmed that the address belongs to the user. Access tokens contain the address either way, so an RLS policy that grants access by `auth.email()` is only safe if every user's email is verified. Use `auth.uid()` where you can.
+</Warning>
+
+An account whose email is still unverified is reset when its email is confirmed by a provider sign-in, an email code sign-in, or a completed password reset. The account keeps its ID and data, but its earlier password and other linked providers are removed and its earlier sessions end. Refresh tokens stop working immediately; an access token that was already issued remains valid until it expires, at most 15 minutes. Provider and email code sign-ins do not affect accounts that are already verified. A password reset ends their earlier sessions too, but keeps their providers.
+
+The verification email (`POST /api/auth/email/send-verification`) works differently, because it normally completes a sign-up: the account keeps its password. Providers that were linked while the email was unverified are removed, and if there were any, earlier sessions end. The user can link a provider again by signing in with it, if the provider reports the email as verified.
+
+If the project disables signups, no new user is created and sign-in fails in every case that would create one.
 
 If GitHub's email addresses or Microsoft's signing keys cannot be loaded at that moment, a new identity is not linked and no user is created. Sign-in fails with a message asking the user to try again. Users who are already linked can still sign in during these two lookup failures, but not when another part of the provider's sign-in fails.
 
@@ -935,6 +946,26 @@ Where the verification state comes from:
 - **Microsoft**: the `xms_edov` claim of the ID token. Microsoft does not send it by default. Add `email` and `xms_edov` as [optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) for ID tokens in your app registration. The provider's scopes must also include `openid` and `email`, which is the default for newly added configurations; one added earlier with only `User.Read` has to be updated. Otherwise Microsoft emails are treated as not verified.
 - **Facebook**: Facebook does not report whether an email is verified, so it is treated as not verified.
 - **X**: X does not share an email. New users get a generated address, normally `<username>@users.noreply.x.local`, and can sign in even if the project requires email verification.
+
+### Upgrading
+
+- **Existing sessions and linked users keep working.** No one is signed out by the upgrade.
+- **Projects that do not require email verification:** password users are unverified. The first time one of them signs in with a provider that verifies the email, such as Google, or with an email code, their password is removed and they are signed out on other devices. They can set a new password through password reset.
+- **Password reset:** a completed reset signs the user out on all devices. They sign in again with the new password.
+- **Microsoft and Facebook:** new users keep the address from the provider, but it is unverified. A new sign-in whose unverified address belongs to an existing user is refused.
+- **Accounts that are already marked verified stay verified.** Earlier versions marked every OAuth email as verified, also when the provider had not confirmed it. The upgrade cannot tell these apart. To review them, run the query below. It also lists every verified user who has both a provider and a password, so expect many ordinary accounts:
+
+```sql
+SELECT u.id, u.email, u.created_at,
+       u.password IS NOT NULL AS has_password,
+       array_agg(p.provider ORDER BY p.provider) AS providers
+FROM auth.users u
+JOIN auth.user_providers p ON p.user_id = u.id
+WHERE u.email_verified
+GROUP BY u.id
+HAVING bool_or(p.provider NOT IN ('google', 'apple', 'x', 'email'))
+    OR u.password IS NOT NULL;
+```
 
 ---
 
