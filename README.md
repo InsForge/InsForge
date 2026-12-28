@@ -88,11 +88,11 @@ graph TB
     linkStyle default stroke:#30363d,stroke-width:1px
 ```
 
-### Core Products:
+### Core Products
 - **Authentication**: User management, authentication, and sessions
 - **Database**: Postgres relational database
-- **Storage**: S3 compatible file storage
-- **Model Gateway**: OpenAI compatible API across multiple LLM providers
+- **Storage**: S3-compatible file storage
+- **Model Gateway**: OpenAI-compatible API across multiple LLM providers
 - **Edge Functions**: Serverless code running on the edge
 - **Compute** (private preview): Long-running container services
 - **Site Deployment**: Site build and deployment
@@ -169,7 +169,7 @@ further `-f` flags rather than editing that variable.
 
 Open [http://localhost:7130](http://localhost:7130)
 
-Follow the steps to connect InsForge MCP Server
+Follow the steps to connect InsForge MCP Server.
 
 <div align="center">
 <img src="assets/connect.png" alt="Connect InsForge MCP" width="600">
@@ -256,14 +256,14 @@ See the [self-hosted storage guide](https://docs.insforge.dev/deployment/self-ho
 
 In addition to running InsForge locally, you can also launch InsForge using a pre-configured setup. This allows you to get up and running quickly with InsForge without installing Docker on your local machine.
 
-| Railway | Zeabur | Sealos |
-| --- | --- | --- |
-| [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/insforge) | [![Deploy on Zeabur](https://zeabur.com/button.svg)](https://zeabur.com/templates/Q82M3Y) | [![Deploy on Sealos](https://sealos.io/Deploy-on-Sealos.svg)](https://sealos.io/products/app-store/insforge) |
+| Railway | Zeabur | Sealos | RepoCloud | ZopDay |
+| --- | --- | --- | --- | --- |
+| [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/insforge) | [![Deploy on Zeabur](https://zeabur.com/button.svg)](https://zeabur.com/templates/Q82M3Y) | [![Deploy on Sealos](https://sealos.io/Deploy-on-Sealos.svg)](https://sealos.io/products/app-store/insforge) | [![Deploy on RepoCloud](https://d16t0pc4846x52.cloudfront.net/deploylobe.svg)](https://repocloud.io/details/InsForge/) | [![Deploy on ZopDay](https://zop.dev/deploytozopday-inkhard.svg)](https://zop.dev/zopday/app/deploy?image=ghcr.io/insforge/insforge-oss:latest&port=7130) |
 
 
 ## Contributing
 
-**Contributing**: If you're interested in contributing, you can check our guide here [CONTRIBUTING.md](CONTRIBUTING.md). We truly appreciate pull requests, all types of help are appreciated!
+**Contributing**: If you're interested in contributing, you can check our guide here [CONTRIBUTING.md](CONTRIBUTING.md). We truly appreciate pull requests, and all types of help are appreciated!
 
 **Support**: If you need any help or support, we're responsive on our [Discord channel](https://discord.com/invite/MPxwj5xVvW), and also feel free to email us [info@insforge.dev](mailto:info@insforge.dev) too!
 

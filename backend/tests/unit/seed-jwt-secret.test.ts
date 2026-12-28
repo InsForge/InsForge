@@ -137,6 +137,33 @@ describe('seedBackend secret initialization', () => {
     });
   });
 
+  it('logs the API key and anon key masked, never in full', async () => {
+    const apiKey = 'ik_' + '0123456789abcdef'.repeat(4);
+    const anonKey = 'anon_' + 'fedcba9876543210'.repeat(4);
+    mockIsCloudEnvironment.mockReturnValue(false);
+    mockGetSecretByKey.mockResolvedValue(null);
+    mockInitializeApiKey.mockResolvedValueOnce(apiKey);
+    mockInitializeAnonKey.mockResolvedValueOnce(anonKey);
+
+    const { default: logger } = await import('../../src/utils/logger.js');
+    const { seedBackend } = await import('../../src/utils/seed.js');
+
+    await seedBackend();
+
+    // Proves seedBackend reached the key lines instead of failing early
+    expect(logger.info).toHaveBeenCalledWith('API key generated: ik_0...cdef');
+    expect(logger.info).toHaveBeenCalledWith('Anon key generated: anon...3210');
+
+    const logged = [logger.info, logger.warn, logger.error, logger.debug]
+      .flatMap((fn) => vi.mocked(fn).mock.calls)
+      .map((args) => JSON.stringify(args))
+      .join('\n');
+    expect(logged).not.toContain(apiKey);
+    expect(logged).not.toContain(anonKey);
+    expect(logged).not.toContain(apiKey.slice(4, -4));
+    expect(logged).not.toContain(anonKey.slice(4, -4));
+  });
+
   it('bootstraps a missing self-hosted OpenRouter API key from the environment', async () => {
     mockIsCloudEnvironment.mockReturnValue(false);
     mockGetSecretByKey.mockResolvedValue(null);

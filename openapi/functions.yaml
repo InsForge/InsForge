@@ -20,26 +20,46 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/FunctionMetadata'
+                type: object
+                required:
+                  - functions
+                  - runtime
+                properties:
+                  functions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FunctionMetadata'
+                  runtime:
+                    type: object
+                    required:
+                      - status
+                    properties:
+                      status:
+                        type: string
+                        enum: ["running", "unavailable"]
+                  deploymentUrl:
+                    type: string
+                    nullable: true
               example:
-                - id: "123e4567-e89b-12d3-a456-426614174000"
-                  slug: "hello-world"
-                  name: "Hello World Function"
-                  description: "Returns a greeting message"
-                  status: "active"
-                  created_at: "2024-01-21T10:30:00Z"
-                  updated_at: "2024-01-21T10:35:00Z"
-                  deployed_at: "2024-01-21T10:35:00Z"
-                - id: "223e4567-e89b-12d3-a456-426614174001"
-                  slug: "process-webhook"
-                  name: "Webhook Processor"
-                  description: "Processes incoming webhooks"
-                  status: "draft"
-                  created_at: "2024-01-22T14:20:00Z"
-                  updated_at: "2024-01-22T14:20:00Z"
-                  deployed_at: null
+                functions:
+                  - id: "123e4567-e89b-12d3-a456-426614174000"
+                    slug: "hello-world"
+                    name: "Hello World Function"
+                    description: "Returns a greeting message"
+                    status: "active"
+                    createdAt: "2024-01-21T10:30:00Z"
+                    updatedAt: "2024-01-21T10:35:00Z"
+                    deployedAt: "2024-01-21T10:35:00Z"
+                  - id: "223e4567-e89b-12d3-a456-426614174001"
+                    slug: "process-webhook"
+                    name: "Webhook Processor"
+                    description: "Processes incoming webhooks"
+                    status: "draft"
+                    createdAt: "2024-01-22T14:20:00Z"
+                    updatedAt: "2024-01-22T14:20:00Z"
+                    deployedAt: null
+                runtime:
+                  status: "running"
         '401':
           description: Unauthorized
         '403':
@@ -120,7 +140,7 @@ paths:
                   name: "Hello World Function"
                   description: "Returns a greeting message"
                   status: "active"
-                  created_at: "2024-01-21T10:30:00Z"
+                  createdAt: "2024-01-21T10:30:00Z"
         '400':
           description: Invalid request
           content:
@@ -195,9 +215,9 @@ paths:
                     );
                   }
                 status: "active"
-                created_at: "2024-01-21T10:30:00Z"
-                updated_at: "2024-01-21T10:35:00Z"
-                deployed_at: "2024-01-21T10:35:00Z"
+                createdAt: "2024-01-21T10:30:00Z"
+                updatedAt: "2024-01-21T10:35:00Z"
+                deployedAt: "2024-01-21T10:35:00Z"
         '404':
           description: Function not found
           content:
@@ -252,7 +272,7 @@ paths:
                   description: Updated description
                 status:
                   type: string
-                  enum: ["draft", "active", "error"]
+                  enum: ["draft", "active"]
                   description: Function status
       responses:
         '200':
@@ -274,7 +294,7 @@ paths:
                   name: "Hello World Function v2"
                   description: "Returns a greeting message"
                   status: "active"
-                  updated_at: "2024-01-21T11:00:00Z"
+                  updatedAt: "2024-01-21T11:00:00Z"
         '400':
           description: Invalid request
           content:
@@ -368,6 +388,8 @@ paths:
                 additionalProperties: true
               example:
                 message: "Hello, World!"
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -377,7 +399,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               example:
-                error: "Failed to connect to Deno runtime"
+                error: "Failed to proxy function"
 
     post:
       summary: Execute function (POST)
@@ -413,6 +435,8 @@ paths:
                 additionalProperties: true
               example:
                 message: "Hello, John!"
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -422,7 +446,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               example:
-                error: "Failed to connect to Deno runtime"
+                error: "Failed to proxy function"
 
     put:
       summary: Execute function (PUT)
@@ -453,6 +477,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -491,6 +517,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -522,6 +550,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '3XX':
+          $ref: '#/components/responses/RuntimeRedirect'
         '404':
           $ref: '#/components/responses/RuntimeFunctionNotFound'
         '502':
@@ -566,15 +596,15 @@ components:
           type: string
           enum: ["draft", "active", "error"]
           description: Current status of the function
-        created_at:
+        createdAt:
           type: string
           format: date-time
           description: When the function was created
-        updated_at:
+        updatedAt:
           type: string
           format: date-time
           description: When the function was last updated
-        deployed_at:
+        deployedAt:
           type: string
           format: date-time
           nullable: true
@@ -583,9 +613,11 @@ components:
         - id
         - slug
         - name
+        - description
         - status
-        - created_at
-        - updated_at
+        - createdAt
+        - updatedAt
+        - deployedAt
 
     FunctionDetails:
       allOf:
@@ -620,14 +652,29 @@ components:
           description: Pattern that caused validation failure (for dangerous code detection)
 
   responses:
+    RuntimeRedirect:
+      description: |
+        Redirect returned by the function, forwarded to the caller. The backend
+        does not follow it. A Location on the functions runtime that names a
+        single function (/<slug>) is rewritten to /functions/<slug> on this
+        server, keeping its query string; any other Location is returned
+        unchanged.
+      headers:
+        Location:
+          description: Redirect target
+          schema:
+            type: string
+          example: "/functions/other-function?step=2"
     RuntimeFunctionNotFound:
       description: |
-        Function invocation can return two runtime-driven 404 variants.
-        - application/json: Returned when the path matches the documented slug
-          pattern but no active function exists for that slug.
-        - text/plain: Returned by the runtime catch-all when the request path does
-          not match the slug route at all (non-conformant path shape).
-        Consumers should branch by Content-Type at runtime.
+        Function invocation can return three runtime-driven 404 variants, and the
+        body is whatever the runtime produces, forwarded unchanged.
+        - application/json, cloud (Deno Subhosting): {"error":"Function not found"}
+        - application/json, self-hosted local runtime: {"error":"Function not found or not active"}
+        - text/plain: returned by the local runtime catch-all when the path does
+          not match the slug route at all.
+        Branch on Content-Type to separate text from JSON, and do NOT match on the
+        JSON message; it differs by deployment mode.
       content:
         application/json:
           schema:
@@ -635,8 +682,15 @@ components:
             properties:
               error:
                 type: string
-          example:
-            error: "Function not found or not active"
+          examples:
+            selfHosted:
+              summary: Self-hosted local runtime
+              value:
+                error: "Function not found or not active"
+            cloud:
+              summary: Cloud (Deno Subhosting) runtime
+              value:
+                error: "Function not found"
         text/plain:
           schema:
             type: string
