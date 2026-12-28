@@ -265,7 +265,7 @@ The response uses the same session shape and `client_type` behavior as password 
 <Note>
 - Codes expire after 5 minutes, can be used once, and are consumed after three failed attempts.
 - InsForge does not create a user when the code is sent. If the email is new, a verified passwordless user is created only after successful verification.
-- Verifying a code for an existing unverified account removes its password and other linked providers and ends its earlier sessions. See [Email verification and account linking](#email-verification-and-account-linking).
+- Verifying a code for an existing unverified account removes its password and other linked providers and ends its earlier sessions. See [Email Verification and Account Linking](#email-verification-and-account-linking).
 - If public signups are disabled, an existing user can still sign in. A valid code for an unknown email is consumed and returns HTTP 403.
 </Note>
 
@@ -912,7 +912,7 @@ The `insforge_code` is a temporary authorization code that must be exchanged for
 
 If sign-in fails, the redirect carries an `error` parameter with a readable message instead. If the callback itself is invalid, for example because `state` is missing or expired, there is no trusted address to redirect to and the endpoint returns an API error.
 
-### Email verification and account linking
+### Email Verification and Account Linking
 
 InsForge identifies returning users by the provider's user ID. For a provider identity it has not seen before, it uses the email only when the provider explicitly reports that email as verified:
 
