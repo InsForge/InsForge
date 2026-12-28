@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { createRemoteJWKSet, decodeJwt, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import logger from '@/utils/logger.js';
 import { getApiBaseUrl } from '@/utils/environment.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
@@ -210,15 +210,23 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
    * Microsoft documents is the optional `xms_edov` claim, which has to be added to the app
    * registration. Without it the email stays unverified.
    */
-  private async getVerifiedEmail(idToken: string | undefined): Promise<string | undefined> {
+  private async getVerifiedEmail(
+    idToken: string | undefined
+  ): Promise<{ email?: string; lookupFailed?: boolean }> {
     if (!idToken) {
-      return undefined;
+      return {};
     }
 
     try {
+      // Without the claim the answer is "unverified" whoever signed the token, so an
+      // unreachable key endpoint must not matter. The claim is only trusted after jwtVerify.
+      if (!this.isDomainOwnerVerified(decodeJwt(idToken).xms_edov)) {
+        return {};
+      }
+
       const config = await OAuthConfigService.getInstance().getConfigByProvider('microsoft');
       if (!config?.clientId) {
-        return undefined;
+        return {};
       }
 
       const { payload } = await jwtVerify(idToken, this.microsoftJwks, {
@@ -230,20 +238,44 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
         typeof payload.tid !== 'string' ||
         payload.iss !== `https://login.microsoftonline.com/${payload.tid}/v2.0`
       ) {
-        throw new Error('unexpected issuer');
+        logger.warn(
+          'Microsoft ID token has an unexpected issuer; treating the email as unverified'
+        );
+        return {};
       }
 
-      // Documented as a boolean, but Microsoft also sends it as the string "1"
-      const domainOwnerVerified = isVerifiedClaim(payload.xms_edov) || payload.xms_edov === '1';
-      return domainOwnerVerified && typeof payload.email === 'string' && payload.email
-        ? payload.email
-        : undefined;
+      return this.isDomainOwnerVerified(payload.xms_edov) &&
+        typeof payload.email === 'string' &&
+        payload.email
+        ? { email: payload.email }
+        : {};
     } catch (error) {
-      logger.warn('Could not verify Microsoft ID token; treating the email as unverified', {
+      const lookupFailed = !this.isTokenRejection(error);
+      logger.warn('Could not verify Microsoft ID token', {
         error: error instanceof Error ? error.message : String(error),
+        lookupFailed,
       });
-      return undefined;
+      return { lookupFailed };
     }
+  }
+
+  private isDomainOwnerVerified(xmsEdov: unknown): boolean {
+    // Documented as a boolean, but Microsoft also sends it as the string "1"
+    return isVerifiedClaim(xmsEdov) || xmsEdov === '1';
+  }
+
+  /**
+   * True when the token itself was found invalid, which trying again cannot change. Anything
+   * else means the signing keys could not be loaded: jose reports a timeout, a bad key set, a
+   * generic error for a non-200 or non-JSON response, and passes network errors through.
+   */
+  private isTokenRejection(error: unknown): boolean {
+    return (
+      error instanceof errors.JOSEError &&
+      !(error instanceof errors.JWKSTimeout) &&
+      !(error instanceof errors.JWKSInvalid) &&
+      error.code !== errors.JOSEError.code
+    );
   }
 
   /**
@@ -256,7 +288,7 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
 
     const tokens = await this.exchangeCodeToToken(payload.code);
     const graphUserInfo = await this.getUserInfo(tokens.access_token);
-    const verifiedEmail = await this.getVerifiedEmail(tokens.id_token);
+    const { email: verifiedEmail, lookupFailed } = await this.getVerifiedEmail(tokens.id_token);
     const microsoftUserInfo: MicrosoftUserInfo = {
       ...graphUserInfo,
       email: verifiedEmail ?? graphUserInfo.email,
@@ -270,6 +302,7 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
       providerId: microsoftUserInfo.id,
       email: microsoftUserInfo.email,
       emailVerified: verifiedEmail !== undefined,
+      emailLookupFailed: lookupFailed === true,
       userName,
       avatarUrl: '', // Microsoft doesn't provide avatar in basic profile
       identityData: microsoftUserInfo,

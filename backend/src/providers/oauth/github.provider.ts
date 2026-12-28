@@ -153,7 +153,7 @@ export class GitHubOAuthProvider implements OAuthProvider {
       });
 
       const profileEmail: string = userResponse.data.email || '';
-      const { email, verified } = await this.getEmail(accessToken, profileEmail);
+      const { email, verified, lookupFailed } = await this.getEmail(accessToken, profileEmail);
 
       return {
         id: userResponse.data.id,
@@ -161,6 +161,7 @@ export class GitHubOAuthProvider implements OAuthProvider {
         name: userResponse.data.name,
         email,
         email_verified: verified,
+        ...(lookupFailed ? { email_lookup_failed: true } : {}),
         avatar_url: userResponse.data.avatar_url,
       };
     } catch (error) {
@@ -170,31 +171,59 @@ export class GitHubOAuthProvider implements OAuthProvider {
   }
 
   /**
+   * True when GitHub refused `/user/emails` because the app was not granted `user:email`.
+   * Trying again cannot help, so the email is simply unverified. Rate limits also use 403
+   * and are not matched here.
+   */
+  private isEmailAccessDenied(error: unknown): boolean {
+    if (!axios.isAxiosError(error)) {
+      return false;
+    }
+    const message = (error.response?.data as { message?: unknown } | undefined)?.message;
+    return (
+      error.response?.status === 404 ||
+      (error.response?.status === 403 &&
+        typeof message === 'string' &&
+        message.startsWith('Resource not accessible'))
+    );
+  }
+
+  /**
    * Pick an address GitHub reports as verified, else an unverified one. Only
    * `/user/emails` carries that flag; the profile email alone is not evidence.
    */
   private async getEmail(
     accessToken: string,
     profileEmail: string
-  ): Promise<{ email: string; verified: boolean }> {
-    let emails: GitHubEmailInfo[] = [];
+  ): Promise<{ email: string; verified: boolean; lookupFailed?: boolean }> {
+    const emails: GitHubEmailInfo[] = [];
     try {
-      const response = await axios.get('https://api.github.com/user/emails', {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        params: { per_page: 100 },
-        timeout: 5000,
-      });
-      if (Array.isArray(response.data)) {
-        emails = response.data;
+      const perPage = 100;
+      // The page limit only guards against a response that never ends
+      for (let page = 1; page <= 10; page++) {
+        const response = await axios.get('https://api.github.com/user/emails', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          params: { per_page: perPage, page },
+          timeout: 5000,
+        });
+        if (!Array.isArray(response.data)) {
+          throw new Error('Unexpected response from GitHub /user/emails');
+        }
+        emails.push(...response.data);
+        if (response.data.length < perPage) {
+          break;
+        }
       }
     } catch (error) {
-      // Needs the user:email scope. Already-linked users must still be able to sign in
-      // without it, so fall back to an unverified email instead of failing.
-      logger.warn('Could not read GitHub email addresses; treating the email as unverified', {
+      // Already-linked users must still be able to sign in, so report this instead of throwing
+      const lookupFailed = !this.isEmailAccessDenied(error);
+      logger.warn('Could not read GitHub email addresses', {
         error: error instanceof Error ? error.message : String(error),
+        lookupFailed,
       });
+      return { email: profileEmail, verified: false, lookupFailed };
     }
 
     const verified = emails.filter((entry) => isVerifiedClaim(entry.verified) && entry.email);
@@ -227,6 +256,7 @@ export class GitHubOAuthProvider implements OAuthProvider {
       providerId: githubUserInfo.id.toString(),
       email: githubUserInfo.email || '',
       emailVerified: isVerifiedClaim(githubUserInfo.email_verified),
+      emailLookupFailed: githubUserInfo.email_lookup_failed === true,
       userName,
       avatarUrl: githubUserInfo.avatar_url || '',
       identityData: githubUserInfo,

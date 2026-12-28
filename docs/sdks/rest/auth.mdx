@@ -919,9 +919,11 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, matches an existing user | The provider is linked to that user, and the user's email is marked verified. |
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
-| Not verified or missing (custom providers must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
+| Not verified or missing (custom providers and Microsoft with shared keys must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
 
 If the project disables signups, no new user is created and sign-in fails in both "no match" cases.
+
+If the provider cannot be asked at that moment, for example because GitHub times out, a new identity is not linked and no user is created. Sign-in fails with a message asking the user to try again. Users who are already linked can still sign in.
 
 Where the verification state comes from:
 

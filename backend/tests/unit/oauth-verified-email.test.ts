@@ -21,14 +21,15 @@ interface LinkRow {
 const mocks = vi.hoisted(() => ({
   axiosGet: vi.fn(),
   axiosPost: vi.fn(),
+  isAxiosError: (error: unknown) => error instanceof Error && 'isAxiosError' in error,
   getAuthConfig: vi.fn(),
   verifyGoogleToken: vi.fn(),
   pool: { query: vi.fn(), connect: vi.fn() },
-  jwks: { keys: [] as unknown[] },
+  jwks: { keys: [] as unknown[], error: undefined as Error | undefined },
 }));
 
 vi.mock('axios', () => ({
-  default: { get: mocks.axiosGet, post: mocks.axiosPost, isAxiosError: () => false },
+  default: { get: mocks.axiosGet, post: mocks.axiosPost, isAxiosError: mocks.isAxiosError },
 }));
 
 vi.mock('google-auth-library', () => ({
@@ -44,8 +45,12 @@ vi.mock('jose', async (importOriginal) => {
     ...jose,
     createRemoteJWKSet:
       () =>
-      (...args: Parameters<ReturnType<typeof jose.createLocalJWKSet>>) =>
-        jose.createLocalJWKSet({ keys: mocks.jwks.keys as JWK[] })(...args),
+      async (...args: Parameters<ReturnType<typeof jose.createLocalJWKSet>>) => {
+        if (mocks.jwks.error) {
+          throw mocks.jwks.error;
+        }
+        return jose.createLocalJWKSet({ keys: mocks.jwks.keys as JWK[] })(...args);
+      },
   };
 });
 
@@ -95,6 +100,7 @@ vi.mock('../../src/infra/config/app.config.js', () => ({
   },
 }));
 
+import { errors } from 'jose';
 import { AuthService } from '../../src/services/auth/auth.service.js';
 import { CustomOAuthProvider } from '../../src/providers/oauth/custom.provider.js';
 import { isVerifiedClaim } from '../../src/providers/oauth/email-verification.js';
@@ -395,6 +401,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   users = [{ id: EXISTING_ID, email: EXISTING_EMAIL, password: 'hash', email_verified: false }];
   links = [];
+  mocks.jwks.error = undefined;
   mocks.pool.query.mockImplementation(runSql);
   mocks.pool.connect.mockResolvedValue({ query: runSql, release: vi.fn() });
   mocks.getAuthConfig.mockResolvedValue({ disableSignup: false, requireEmailVerification: false });
@@ -562,6 +569,129 @@ describe('provider specifics', () => {
 
     expect(second.user.id).not.toBe(first.user.id);
     expect(second.user.email).toBe(`${second.user.id}@users.noreply.oauth.local`);
+  });
+});
+
+describe('when the provider cannot be asked whether the email is verified', () => {
+  const axiosError = (status?: number, message?: string) =>
+    Object.assign(new Error(`status ${status}`), {
+      isAxiosError: true,
+      response: status ? { status, data: { message } } : undefined,
+    });
+  const githubEmailsAnswer = (emails: unknown, profileEmail: string | null = null) => {
+    mocks.axiosPost.mockResolvedValue({ data: { access_token: 'at' } });
+    answerGet({
+      'https://api.github.com/user': { id: Number(SUBJECT), login: 'octo', email: profileEmail },
+      'https://api.github.com/user/emails': emails,
+    });
+    return service.handleOAuthCallback('github', { code: nextCode() });
+  };
+  const microsoftKeysFail = (error: Error, claims: Record<string, unknown>) => {
+    mocks.jwks.error = error;
+    return microsoftWith({ mail: EMAIL }, { email: EMAIL, ...claims });
+  };
+
+  const githubFailures: Array<[string, unknown]> = [
+    ['timeout', axiosError()],
+    ['500', axiosError(500)],
+    ['429', axiosError(429)],
+    ['401', axiosError(401)],
+    ['rate limit 403', axiosError(403, 'You have exceeded a secondary rate limit')],
+    ['non-list body', { unexpected: true }],
+  ];
+  const keyFailures: Array<[string, () => Error]> = [
+    ['timeout', () => new errors.JWKSTimeout()],
+    ['non-200 response', () => new errors.JOSEError('Expected 200 OK')],
+    ['malformed key set', () => new errors.JWKSInvalid()],
+    ['network error', () => new TypeError('fetch failed')],
+  ];
+  const failures: Array<[string, string, () => Promise<unknown>]> = [
+    ...githubFailures.map(([name, answer]): [string, string, () => Promise<unknown>] => [
+      `GitHub ${name}`,
+      'github',
+      () => githubEmailsAnswer(answer),
+    ]),
+    [
+      'GitHub timeout with a profile email',
+      'github',
+      () => githubEmailsAnswer(axiosError(), EMAIL),
+    ],
+    ...keyFailures.map(([name, error]): [string, string, () => Promise<unknown>] => [
+      `Microsoft keys ${name}`,
+      'microsoft',
+      () => microsoftKeysFail(error(), { xms_edov: true }),
+    ]),
+  ];
+
+  it.each(failures)('%s: refuses a new identity and writes nothing', async (_name, _p, signIn) => {
+    await expect(signIn()).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'UPSTREAM_FAILURE',
+      message: expect.stringContaining('try signing in again'),
+    });
+    expect(links).toEqual([]);
+    expect(users).toHaveLength(1);
+    expect(existingUser().email_verified).toBe(false);
+  });
+
+  it.each(failures)('%s: still signs in a linked user', async (_name, provider, signIn) => {
+    links = [{ user_id: EXISTING_ID, provider, provider_account_id: SUBJECT }];
+
+    await expect(signIn()).resolves.toMatchObject({ user: { id: EXISTING_ID } });
+    expect(existingUser().email_verified).toBe(false);
+  });
+
+  it('GitHub: a retry after the failure reaches the existing account', async () => {
+    await expect(githubEmailsAnswer(axiosError())).rejects.toMatchObject({ statusCode: 503 });
+    await expect(github(EMAIL, true)).resolves.toMatchObject({ user: { id: EXISTING_ID } });
+  });
+
+  it.each([
+    ['404', axiosError(404, 'Not Found')],
+    ['403', axiosError(403, 'Resource not accessible by integration')],
+  ])('GitHub: a missing email permission (%s) counts as unverified', async (_name, error) => {
+    await expect(githubEmailsAnswer(error)).resolves.toMatchObject({
+      user: { emailVerified: false },
+    });
+    expect(links.some((l) => l.user_id === EXISTING_ID)).toBe(false);
+  });
+
+  it('GitHub: finds a verified address on a later page', async () => {
+    mocks.axiosPost.mockResolvedValue({ data: { access_token: 'at' } });
+    const unverified = Array.from({ length: 100 }, (_, i) => ({
+      email: `${i}@example.net`,
+      primary: i === 0,
+      verified: false,
+    }));
+    mocks.axiosGet.mockImplementation(
+      async (url: string, config?: { params?: { page?: number } }) => {
+        if (url === 'https://api.github.com/user') {
+          return { data: { id: Number(SUBJECT), login: 'octo', email: null } };
+        }
+        return {
+          data:
+            config?.params?.page === 2
+              ? [{ email: EMAIL, primary: false, verified: true }]
+              : unverified,
+        };
+      }
+    );
+
+    await expect(
+      service.handleOAuthCallback('github', { code: nextCode() })
+    ).resolves.toMatchObject({ user: { id: EXISTING_ID } });
+  });
+
+  it('Microsoft: a token without xms_edov does not depend on the keys', async () => {
+    await expect(microsoftKeysFail(new errors.JWKSTimeout(), {})).rejects.toMatchObject({
+      statusCode: 409,
+    });
+  });
+
+  it('Microsoft: a token signed by an unknown key counts as unverified', async () => {
+    await expect(
+      microsoftKeysFail(new errors.JWKSNoMatchingKey(), { xms_edov: true })
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 });
 

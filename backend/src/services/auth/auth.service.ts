@@ -862,6 +862,9 @@ export class AuthService {
    * `emailVerified` must be true only when the provider explicitly asserted that `email`
    * is verified; it defaults to false. Only a verified email can select an existing
    * account or be stored as a new account's address.
+   *
+   * With `emailLookupFailed`, only an already-linked identity can sign in: choosing an
+   * account for a new one is permanent, so it waits until the provider can be asked.
    */
   async findOrCreateThirdPartyUser(
     provider: string,
@@ -882,6 +885,7 @@ export class AuthService {
     options?: {
       emailVerified?: boolean;
       emailIsPlaceholder?: boolean;
+      emailLookupFailed?: boolean;
       requireEmailForNewAccount?: boolean;
     }
   ): Promise<CreateSessionResponse> {
@@ -934,6 +938,14 @@ export class AuthService {
       });
 
       return { user, accessToken };
+    }
+
+    if (options?.emailLookupFailed) {
+      throw new AppError(
+        'Could not check your email with the OAuth provider right now. Please try signing in again.',
+        503,
+        ERROR_CODES.UPSTREAM_FAILURE
+      );
     }
 
     if (options?.requireEmailForNewAccount && !providerEmail) {
@@ -1280,7 +1292,11 @@ export class AuthService {
       userData.userName,
       userData.avatarUrl,
       userData.identityData,
-      { emailVerified: userData.emailVerified, emailIsPlaceholder: userData.emailIsPlaceholder }
+      {
+        emailVerified: userData.emailVerified,
+        emailIsPlaceholder: userData.emailIsPlaceholder,
+        emailLookupFailed: userData.emailLookupFailed,
+      }
     );
   }
 
