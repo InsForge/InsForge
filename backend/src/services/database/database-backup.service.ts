@@ -348,10 +348,12 @@ export class DatabaseBackupService {
       }
 
       // Signing in needs this column, and a backup from before migration 068 has just removed
-      // it. The migration itself runs again at the next start and then changes nothing.
+      // it. The migration itself runs again at the next start and then changes nothing. The
+      // timeout covers both statements because one query string is one transaction.
       const schemaError = await pool
         .query(
-          `ALTER TABLE auth.users
+          `SELECT set_config('lock_timeout', '${RESTORE_LOCK_WAIT_TIMEOUT_MS}', true);
+           ALTER TABLE auth.users
              ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0`
         )
         .then(
