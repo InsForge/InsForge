@@ -125,7 +125,10 @@ export interface AppleUserInfo {
 export interface OAuthUserData {
   provider: string;
   providerId: string;
-  /** The address the provider reported, or '' when it reported none. */
+  /**
+   * The address the provider reported, '' when it reported none, or a generated address
+   * when `emailIsPlaceholder` is true.
+   */
   email: string;
   /** True only when the provider explicitly asserted that `email` is verified. */
   emailVerified: boolean;

@@ -233,9 +233,8 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
         throw new Error('unexpected issuer');
       }
 
-      // Documented as a boolean; its numeric form is just as explicit
-      const domainOwnerVerified =
-        isVerifiedClaim(payload.xms_edov) || payload.xms_edov === 1 || payload.xms_edov === '1';
+      // Documented as a boolean, but Microsoft also sends it as the string "1"
+      const domainOwnerVerified = isVerifiedClaim(payload.xms_edov) || payload.xms_edov === '1';
       return domainOwnerVerified && typeof payload.email === 'string' && payload.email
         ? payload.email
         : undefined;

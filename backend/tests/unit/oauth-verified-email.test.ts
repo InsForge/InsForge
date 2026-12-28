@@ -374,6 +374,14 @@ const FLOWS: Array<{ name: string; provider: string; signIn: SignIn }> = [
   })),
 ];
 
+/** Flows that refuse a missing email outright instead of creating a separate account. */
+const REJECTS_MISSING_EMAIL: Record<string, string> = {
+  'custom OAuth': 'profile must include a user identifier (sub/id) and email',
+  'google ID token': 'missing email claim',
+  'apple ID token': 'A verified email address is required',
+  'shared microsoft': 'missing required email',
+};
+
 const existingUser = () => users.find((u) => u.id === EXISTING_ID) as UserRow;
 
 beforeAll(async () => {
@@ -408,8 +416,8 @@ describe('isVerifiedClaim', () => {
 });
 
 describe.each(FLOWS)('$name sign-in', ({ name, provider, signIn }) => {
-  // Facebook's own API has no verification signal, so nothing makes its email verified
-  it.skipIf(name === 'facebook').each([true, 'true'])(
+  // Facebook has no verification signal, so nothing makes its email verified
+  it.skipIf(provider === 'facebook').each([true, 'true'])(
     'links a verified email to the existing account (claim %j)',
     async (verified) => {
       await expect(signIn(EMAIL, verified)).resolves.toMatchObject({
@@ -455,7 +463,15 @@ describe.each(FLOWS)('$name sign-in', ({ name, provider, signIn }) => {
     async (verified) => {
       existingUser().email = '';
 
-      await signIn(undefined, verified).catch(() => undefined);
+      const attempt = signIn(undefined, verified);
+      const rejection = REJECTS_MISSING_EMAIL[name];
+      if (rejection) {
+        await expect(attempt).rejects.toThrow(rejection);
+      } else {
+        const { user } = (await attempt) as { user: { id: string; email: string } };
+        expect(user.id).not.toBe(EXISTING_ID);
+        expect(user.email).toBe(`${user.id}@users.noreply.oauth.local`);
+      }
 
       expect(links.filter((l) => l.user_id === EXISTING_ID)).toEqual([]);
       expect(existingUser().email_verified).toBe(false);
@@ -491,6 +507,20 @@ describe('provider specifics', () => {
     await expect(service.handleOAuthCallback('github', { code: 'c' })).resolves.toMatchObject({
       user: { id: EXISTING_ID },
     });
+  });
+
+  it('Facebook: a shared payload that claims a verified email is not believed', async () => {
+    await expect(shared('facebook')(EMAIL, true)).rejects.toMatchObject({ statusCode: 409 });
+    expect(links).toEqual([]);
+    expect(existingUser().email_verified).toBe(false);
+  });
+
+  it('Microsoft: accepts xms_edov sent as the string "1"', async () => {
+    await expect(microsoft(EMAIL, '1')).resolves.toMatchObject({ user: { id: EXISTING_ID } });
+  });
+
+  it.each([1, 0, '0', 'yes'])('Microsoft: does not accept xms_edov %j', async (value) => {
+    await expect(microsoft(EMAIL, value)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('Microsoft: a verified ID-token email does not vouch for a different Graph address', async () => {

@@ -236,7 +236,8 @@ export class OAuthConfigService {
             scopes = ['user-read-email', 'user-read-private'];
             break;
           case 'microsoft':
-            scopes = ['User.Read'];
+            // Without `openid` Microsoft returns no ID token, which carries the verified email
+            scopes = ['openid', 'email', 'profile', 'User.Read'];
             break;
           default:
             scopes = ['email', 'profile'];

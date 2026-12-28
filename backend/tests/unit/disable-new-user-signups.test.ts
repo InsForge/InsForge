@@ -252,7 +252,18 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
 
     // An empty email is never used as a lookup key or stored
     expect(mockPool.query).toHaveBeenCalledOnce();
-    expect(result.user.email).toBe(`${result.user.id}@users.noreply.oauth.local`);
+    const generatedEmail = `${result.user.id}@users.noreply.oauth.local`;
+    expect(result.user.email).toBe(generatedEmail);
     expect(result.user.emailVerified).toBe(false);
+
+    // What is persisted, not just what is returned
+    const [begin, insertUser, insertProvider, commit, ...rest] = mockClient.query.mock.calls;
+    expect(begin).toEqual(['BEGIN']);
+    expect(insertUser[0]).toContain('INSERT INTO auth.users');
+    expect(insertUser[1]).toEqual([result.user.id, generatedEmail, expect.any(String), false]);
+    expect(insertProvider[0]).toContain('INSERT INTO auth.user_providers');
+    expect(insertProvider[1].slice(0, 3)).toEqual([result.user.id, 'facebook', 'facebook-id-new']);
+    expect(commit).toEqual(['COMMIT']);
+    expect(rest).toEqual([]);
   });
 });
