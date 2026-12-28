@@ -188,9 +188,19 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
     // No provider account but user exists by email — linking, not new signup
     mockPool.query
       .mockResolvedValueOnce({ rows: [] }) // user_providers lookup
-      .mockResolvedValueOnce({ rows: [FAKE_DB_USER] }) // email lookup
-      .mockResolvedValueOnce({ rows: [] }) // INSERT user_providers
-      .mockResolvedValueOnce({ rows: [] }); // UPDATE email_verified
+      .mockResolvedValueOnce({ rows: [FAKE_DB_USER] }); // email lookup
+    // The link itself runs in a transaction
+    const client = {
+      release: vi.fn(),
+      query: vi.fn(async (sql: string) => ({
+        rows: sql.includes('FOR UPDATE')
+          ? [{ email_verified: true }]
+          : sql.includes('INSERT INTO auth.user_providers')
+            ? [{ user_id: FAKE_DB_USER.id }]
+            : [],
+      })),
+    };
+    mockPool.connect.mockResolvedValue(client);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     vi.spyOn(authService as any, 'getUserById').mockResolvedValue(FAKE_DB_USER);
@@ -201,7 +211,8 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
       'existing@test.com',
       'Existing User',
       '',
-      {}
+      {},
+      { emailVerified: true }
     );
 
     expect(result.user.email).toBe('existing@test.com');
@@ -235,17 +246,10 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
     expect(mockGetAuthConfig).toHaveBeenCalledOnce();
   });
 
-  it('preserves non-Apple provider behavior when an email is unavailable', async () => {
-    mockPool.query
-      .mockResolvedValueOnce({ rows: [] }) // user_providers lookup
-      .mockResolvedValueOnce({ rows: [] }); // email lookup
+  it('creates a separate account when a non-Apple provider sends no email', async () => {
+    mockPool.query.mockResolvedValueOnce({ rows: [] }); // user_providers lookup
+    mockClient.query.mockResolvedValue({ rows: [] });
     mockGetAuthConfig.mockResolvedValueOnce(ENABLED_CONFIG);
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vi.spyOn(authService as any, 'createThirdPartyUser').mockResolvedValue({
-      user: { id: 'facebook-user', email: '' },
-      accessToken: 'token',
-    });
 
     const result = await authService.findOrCreateThirdPartyUser(
       'facebook',
@@ -256,6 +260,20 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
       {}
     );
 
-    expect(result.user.email).toBe('');
+    // An empty email is never used as a lookup key or stored
+    expect(mockPool.query).toHaveBeenCalledOnce();
+    const generatedEmail = `${result.user.id}@users.noreply.oauth.local`;
+    expect(result.user.email).toBe(generatedEmail);
+    expect(result.user.emailVerified).toBe(false);
+
+    // What is persisted, not just what is returned
+    const [begin, insertUser, insertProvider, commit, ...rest] = mockClient.query.mock.calls;
+    expect(begin).toEqual(['BEGIN']);
+    expect(insertUser[0]).toContain('INSERT INTO auth.users');
+    expect(insertUser[1]).toEqual([result.user.id, generatedEmail, expect.any(String), false]);
+    expect(insertProvider[0]).toContain('INSERT INTO auth.user_providers');
+    expect(insertProvider[1].slice(0, 3)).toEqual([result.user.id, 'facebook', 'facebook-id-new']);
+    expect(commit).toEqual(['COMMIT']);
+    expect(rest).toEqual([]);
   });
 });

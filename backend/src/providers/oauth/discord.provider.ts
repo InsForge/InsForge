@@ -4,6 +4,7 @@ import { getApiBaseUrl } from '@/utils/environment.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 import type { DiscordUserInfo, OAuthUserData } from '@/types/auth.js';
 
 /**
@@ -157,6 +158,7 @@ export class DiscordOAuthProvider implements OAuthProvider {
         id: response.data.id,
         username: response.data.global_name || response.data.username,
         email: response.data.email,
+        verified: isVerifiedClaim(response.data.verified),
         avatar: response.data.avatar
           ? `https://cdn.discordapp.com/avatars/${response.data.id}/${response.data.avatar}.png`
           : '',
@@ -180,11 +182,11 @@ export class DiscordOAuthProvider implements OAuthProvider {
 
     // Transform Discord user info to generic format
     const userName = discordUserInfo.username;
-    const email = discordUserInfo.email || `${discordUserInfo.id}@users.noreply.discord.local`;
     return {
       provider: 'discord',
       providerId: discordUserInfo.id,
-      email,
+      email: discordUserInfo.email || '',
+      emailVerified: isVerifiedClaim(discordUserInfo.verified),
       userName,
       avatarUrl: discordUserInfo.avatar || '',
       identityData: discordUserInfo,
@@ -197,15 +199,14 @@ export class DiscordOAuthProvider implements OAuthProvider {
   handleSharedCallback(payloadData: Record<string, unknown>): OAuthUserData {
     const providerId = String(payloadData.providerId ?? '');
     const username = String(payloadData.username ?? '');
-    const emailField = String(payloadData.email ?? '');
+    const email = String(payloadData.email ?? '');
     const avatar = String(payloadData.avatar ?? '');
-
-    const email = emailField || `${providerId}@users.noreply.discord.local`;
 
     return {
       provider: 'discord',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName: username,
       avatarUrl: avatar,
       identityData: payloadData,

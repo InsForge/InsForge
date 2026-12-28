@@ -7,6 +7,7 @@ import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import type { AppleUserInfo, OAuthUserData } from '@/types/auth.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 
 const APPLE_ISSUER = 'https://appleid.apple.com';
 
@@ -49,7 +50,7 @@ export async function verifyAppleIdToken(
   return {
     sub: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : '',
-    email_verified: payload.email_verified === 'true' || payload.email_verified === true,
+    email_verified: isVerifiedClaim(payload.email_verified),
     is_private_email: payload.is_private_email === 'true' || payload.is_private_email === true,
   };
 }
@@ -306,6 +307,7 @@ export class AppleOAuthProvider implements OAuthProvider {
       provider: 'apple',
       providerId: appleUserInfo.sub,
       email: appleUserInfo.email,
+      emailVerified: isVerifiedClaim(appleUserInfo.email_verified),
       userName,
       avatarUrl: '', // Apple doesn't provide avatar
       identityData: appleUserInfo,
@@ -324,6 +326,7 @@ export class AppleOAuthProvider implements OAuthProvider {
       provider: 'apple',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName: name || email.split('@')[0],
       avatarUrl: '',
       identityData: payloadData,

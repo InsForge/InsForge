@@ -436,22 +436,30 @@ router.post(
       }
 
       const credentials = validationResult.data;
-      const result: CreateSessionResponse =
+      const { sessionVersion, ...session } =
         credentials.method === 'otp'
           ? await authService.signInWithOTP(credentials.email, credentials.otp, credentials.name)
           : await authService.login(credentials.email, credentials.password);
+      const result: CreateSessionResponse = session;
 
       // Set refresh token based on client type
       const tokenManager = TokenManager.getInstance();
       if (clientType === 'web') {
         const { refreshToken, csrfToken } = tokenManager.generateRefreshTokenWithCsrf(
           result.user.id,
-          'user'
+          'user',
+          undefined,
+          sessionVersion
         );
         setRefreshTokenCookie(res, refreshToken);
         result.csrfToken = csrfToken;
       } else {
-        const refreshToken = tokenManager.generateRefreshToken(result.user.id, 'user');
+        const refreshToken = tokenManager.generateRefreshToken(
+          result.user.id,
+          'user',
+          undefined,
+          sessionVersion
+        );
         // Non-web clients (mobile, desktop, server): return refresh token in response body.
         // Server clients cannot rely on browser cookies, so they follow the native-app flow.
         result.refreshToken = refreshToken;
@@ -487,13 +495,14 @@ router.post(
       const request = validationResult.data;
 
       // Sign in with ID token
-      const result: CreateSessionResponse =
+      const { sessionVersion, ...session } =
         request.provider === 'apple'
           ? await authService.signInWithIdToken('apple', request.token, {
               nonce: request.nonce,
               name: request.name,
             })
           : await authService.signInWithIdToken('google', request.token);
+      const result: CreateSessionResponse = session;
 
       // Set refresh token based on client type
       const tokenManager = TokenManager.getInstance();
@@ -501,12 +510,19 @@ router.post(
         // Web clients: use httpOnly cookie + CSRF token
         const { refreshToken, csrfToken } = tokenManager.generateRefreshTokenWithCsrf(
           result.user.id,
-          'user'
+          'user',
+          undefined,
+          sessionVersion
         );
         setRefreshTokenCookie(res, refreshToken);
         result.csrfToken = csrfToken;
       } else {
-        const refreshToken = tokenManager.generateRefreshToken(result.user.id, 'user');
+        const refreshToken = tokenManager.generateRefreshToken(
+          result.user.id,
+          'user',
+          undefined,
+          sessionVersion
+        );
         // Non-web clients (mobile, desktop, server): return refresh token in response body.
         // Server clients cannot rely on browser cookies, so they follow the native-app flow.
         result.refreshToken = refreshToken;
@@ -577,18 +593,20 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
       throw new AppError('User not found', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
     }
 
-    const user = authService.transformUserRecordToSchema(dbUser);
+    if ((payload.sessionVersion ?? 0) !== dbUser.session_version) {
+      throw new AppError('Session has ended', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
+    }
 
-    // Generate new access token
-    const newAccessToken = tokenManager.generateAccessToken({
-      sub: user.id,
-      email: user.email,
-      role: roleSchema.enum.authenticated,
-    });
+    const { user, accessToken: newAccessToken, sessionVersion } = authService.createSession(dbUser);
 
     if (clientType === 'web') {
       const { refreshToken: newRefreshToken, csrfToken: newCsrfToken } =
-        tokenManager.generateRefreshTokenWithCsrf(user.id, 'user', payload.csrfNonce);
+        tokenManager.generateRefreshTokenWithCsrf(
+          user.id,
+          'user',
+          payload.csrfNonce,
+          sessionVersion
+        );
 
       // Web clients: set cookie + return CSRF token
       setRefreshTokenCookie(res, newRefreshToken);
@@ -599,7 +617,12 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
         csrfToken: newCsrfToken,
       });
     } else {
-      const newRefreshToken = tokenManager.generateRefreshToken(user.id, 'user', payload.csrfNonce);
+      const newRefreshToken = tokenManager.generateRefreshToken(
+        user.id,
+        'user',
+        payload.csrfNonce,
+        sessionVersion
+      );
 
       // Non-web clients (mobile, desktop, server): return refresh token in body.
       // Server callers are expected to persist the rotated token between requests.
@@ -931,7 +954,8 @@ router.post(
 
       const { email, otp } = validationResult.data;
 
-      const result: VerifyEmailResponse = await authService.verifyEmailWithCode(email, otp);
+      const { sessionVersion, ...session } = await authService.verifyEmailWithCode(email, otp);
+      const result: VerifyEmailResponse = session;
 
       // Set refresh token based on client type
       const tokenManager = TokenManager.getInstance();
@@ -939,12 +963,19 @@ router.post(
         // Web clients: use httpOnly cookie + CSRF token
         const { refreshToken, csrfToken } = tokenManager.generateRefreshTokenWithCsrf(
           result.user.id,
-          'user'
+          'user',
+          undefined,
+          sessionVersion
         );
         setRefreshTokenCookie(res, refreshToken);
         result.csrfToken = csrfToken;
       } else {
-        const refreshToken = tokenManager.generateRefreshToken(result.user.id, 'user');
+        const refreshToken = tokenManager.generateRefreshToken(
+          result.user.id,
+          'user',
+          undefined,
+          sessionVersion
+        );
         // Non-web clients (mobile, desktop, server): return refresh token in response body.
         // Server clients cannot rely on browser cookies, so they follow the native-app flow.
         result.refreshToken = refreshToken;
