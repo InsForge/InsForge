@@ -347,6 +347,18 @@ export class DatabaseBackupService {
         watchdog.stop();
       }
 
+      // Signing in needs this column, and a backup from before migration 068 has just removed
+      // it. The migration itself runs again at the next start and then changes nothing.
+      const schemaError = await pool
+        .query(
+          `ALTER TABLE auth.users
+             ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0`
+        )
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
       await this.writeBackMetadataSnapshot(
         snapshot.rows as Record<string, unknown>[],
         configSnapshot
@@ -358,6 +370,17 @@ export class DatabaseBackupService {
       });
 
       DatabaseManager.clearColumnTypeCache();
+      if (schemaError) {
+        logger.error('Could not bring auth.users up to date after restore', {
+          backupId: id,
+          error: schemaError instanceof Error ? schemaError.message : String(schemaError),
+        });
+        throw new AppError(
+          'The backup was restored, but its database schema could not be brought up to date. Restart the backend to finish, or users may not be able to sign in.',
+          500,
+          ERROR_CODES.INTERNAL_ERROR
+        );
+      }
       logger.info('Database restore completed', { backupId: id });
     } finally {
       this.restoreInProgress = false;
