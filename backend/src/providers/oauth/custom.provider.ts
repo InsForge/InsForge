@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import axios from 'axios';
 import { getApiBaseUrl } from '@/utils/environment.js';
 import { CustomOAuthConfigService } from '@/services/auth/custom-oauth-config.service.js';
+import { isVerifiedClaim } from './email-verification.js';
 import type { OAuthUserData } from '@/types/auth.js';
 
 interface DiscoveredEndpoints {
@@ -222,6 +223,7 @@ export class CustomOAuthProvider {
       provider: key,
       providerId,
       email,
+      emailVerified: isVerifiedClaim(profile.email_verified),
       userName: userName || email.split('@')[0] || providerId,
       avatarUrl,
       identityData: profile,
