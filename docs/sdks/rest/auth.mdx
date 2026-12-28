@@ -908,7 +908,7 @@ https://myapp.com/callback?insforge_code=abc123...
 The `insforge_code` is a temporary authorization code that must be exchanged for tokens using the `/api/auth/oauth/exchange` endpoint.
 </Note>
 
-If sign-in fails, the redirect carries an `error` parameter with a readable message instead.
+If sign-in fails, the redirect carries an `error` parameter with a readable message instead. If the callback itself is invalid, for example because `state` is missing or expired, there is no trusted address to redirect to and the endpoint returns an API error.
 
 ### Email verification and account linking
 
@@ -920,6 +920,8 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
 | Not verified or missing (custom providers must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
+
+If the project disables signups, no new user is created and sign-in fails in both "no match" cases.
 
 Where the verification state comes from:
 
