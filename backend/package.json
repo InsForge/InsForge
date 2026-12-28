@@ -52,7 +52,7 @@
     "bcryptjs": "^3.0.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
-    "cron-parser": "^5.4.0",
+    "cron-parser": "^5.10.1",
     "csv-parse": "^7.0.2",
     "dotenv": "^16.4.5",
     "express": "^4.22.0",
