@@ -1,9 +1,11 @@
 import axios from 'axios';
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import logger from '@/utils/logger.js';
 import { getApiBaseUrl } from '@/utils/environment.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 import type { MicrosoftUserInfo, OAuthUserData } from '@/types/auth.js';
 
 /**
@@ -12,9 +14,12 @@ import type { MicrosoftUserInfo, OAuthUserData } from '@/types/auth.js';
  */
 export class MicrosoftOAuthProvider implements OAuthProvider {
   private static instance: MicrosoftOAuthProvider;
+  private readonly microsoftJwks: JWTVerifyGetKey;
 
   private constructor() {
-    // Initialize OAuth helpers if needed
+    this.microsoftJwks = createRemoteJWKSet(
+      new URL('https://login.microsoftonline.com/common/discovery/v2.0/keys')
+    );
   }
 
   public static getInstance(): MicrosoftOAuthProvider {
@@ -183,8 +188,8 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
         mail?: string | null;
       };
 
-      const email = data.mail || data.userPrincipalName || `${data.id}@users.noreply.microsoft.com`;
-      const name = data.displayName || data.userPrincipalName || email;
+      const email = data.mail || data.userPrincipalName || '';
+      const name = data.displayName || email;
 
       return {
         id: data.id,
@@ -198,6 +203,51 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
   }
 
   /**
+   * Return the ID token's email when Microsoft asserts that its domain owner is verified.
+   *
+   * Graph `mail` and `userPrincipalName` are directory attributes that any tenant can set,
+   * and sign-in accepts every tenant, so neither is evidence of ownership. The only signal
+   * Microsoft documents is the optional `xms_edov` claim, which has to be added to the app
+   * registration. Without it the email stays unverified.
+   */
+  private async getVerifiedEmail(idToken: string | undefined): Promise<string | undefined> {
+    if (!idToken) {
+      return undefined;
+    }
+
+    try {
+      const config = await OAuthConfigService.getInstance().getConfigByProvider('microsoft');
+      if (!config?.clientId) {
+        return undefined;
+      }
+
+      const { payload } = await jwtVerify(idToken, this.microsoftJwks, {
+        algorithms: ['RS256'],
+        audience: config.clientId,
+      });
+      // The issuer is per tenant, so it cannot be a fixed value here
+      if (
+        typeof payload.tid !== 'string' ||
+        payload.iss !== `https://login.microsoftonline.com/${payload.tid}/v2.0`
+      ) {
+        throw new Error('unexpected issuer');
+      }
+
+      // Documented as a boolean; its numeric form is just as explicit
+      const domainOwnerVerified =
+        isVerifiedClaim(payload.xms_edov) || payload.xms_edov === 1 || payload.xms_edov === '1';
+      return domainOwnerVerified && typeof payload.email === 'string' && payload.email
+        ? payload.email
+        : undefined;
+    } catch (error) {
+      logger.warn('Could not verify Microsoft ID token; treating the email as unverified', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
+  /**
    * Handle Microsoft OAuth callback
    */
   async handleCallback(payload: { code?: string; token?: string }): Promise<OAuthUserData> {
@@ -206,7 +256,13 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
     }
 
     const tokens = await this.exchangeCodeToToken(payload.code);
-    const microsoftUserInfo = await this.getUserInfo(tokens.access_token);
+    const graphUserInfo = await this.getUserInfo(tokens.access_token);
+    const verifiedEmail = await this.getVerifiedEmail(tokens.id_token);
+    const microsoftUserInfo: MicrosoftUserInfo = {
+      ...graphUserInfo,
+      email: verifiedEmail ?? graphUserInfo.email,
+      email_verified: verifiedEmail !== undefined,
+    };
 
     // Transform Microsoft user info to generic format
     const userName = microsoftUserInfo.name || microsoftUserInfo.email.split('@')[0] || 'user';
@@ -214,6 +270,7 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
       provider: 'microsoft',
       providerId: microsoftUserInfo.id,
       email: microsoftUserInfo.email,
+      emailVerified: verifiedEmail !== undefined,
       userName,
       avatarUrl: '', // Microsoft doesn't provide avatar in basic profile
       identityData: microsoftUserInfo,
@@ -240,6 +297,7 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
       provider: 'microsoft',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName: name || email.split('@')[0] || 'user',
       avatarUrl: avatar,
       identityData: payloadData,

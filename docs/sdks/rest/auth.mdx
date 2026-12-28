@@ -908,6 +908,28 @@ https://myapp.com/callback?insforge_code=abc123...
 The `insforge_code` is a temporary authorization code that must be exchanged for tokens using the `/api/auth/oauth/exchange` endpoint.
 </Note>
 
+If sign-in fails, the redirect carries an `error` parameter with a readable message instead.
+
+### Email verification and account linking
+
+InsForge identifies returning users by the provider's user ID. For a provider identity it has not seen before, it uses the email only when the provider explicitly reports that email as verified:
+
+| Provider email | Result |
+|----------------|--------|
+| Verified, matches an existing user | The provider is linked to that user, and the user's email is marked verified. |
+| Verified, no match | A new user is created with `emailVerified: true`. |
+| Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
+| Not verified or missing, no match | A new user is created with `emailVerified: false` and a generated `<user id>@users.noreply.oauth.local` address. If the project requires email verification, sign-in fails instead. |
+
+Where the verification state comes from:
+
+- **Google, LinkedIn, Apple, and custom providers**: the `email_verified` claim. A custom provider must return `email_verified: true` from its UserInfo endpoint.
+- **GitHub**: the `verified` flag of the user's email addresses. This needs the `user:email` scope, which is requested by default.
+- **Discord**: the user's `verified` flag.
+- **Microsoft**: the `xms_edov` claim of the ID token. Microsoft does not send it by default. Add `email` and `xms_edov` as [optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) for ID tokens in your app registration; otherwise Microsoft emails are treated as not verified.
+- **Facebook**: Facebook does not report whether an email is verified, so it is treated as not verified.
+- **X**: X does not share an email. New users get a generated address and can sign in even if the project requires email verification.
+
 ---
 
 ### Exchange Code for Tokens

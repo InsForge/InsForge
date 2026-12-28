@@ -201,7 +201,8 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
       'existing@test.com',
       'Existing User',
       '',
-      {}
+      {},
+      { emailVerified: true }
     );
 
     expect(result.user.email).toBe('existing@test.com');
@@ -235,17 +236,10 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
     expect(mockGetAuthConfig).toHaveBeenCalledOnce();
   });
 
-  it('preserves non-Apple provider behavior when an email is unavailable', async () => {
-    mockPool.query
-      .mockResolvedValueOnce({ rows: [] }) // user_providers lookup
-      .mockResolvedValueOnce({ rows: [] }); // email lookup
+  it('creates a separate account when a non-Apple provider sends no email', async () => {
+    mockPool.query.mockResolvedValueOnce({ rows: [] }); // user_providers lookup
+    mockClient.query.mockResolvedValue({ rows: [] });
     mockGetAuthConfig.mockResolvedValueOnce(ENABLED_CONFIG);
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vi.spyOn(authService as any, 'createThirdPartyUser').mockResolvedValue({
-      user: { id: 'facebook-user', email: '' },
-      accessToken: 'token',
-    });
 
     const result = await authService.findOrCreateThirdPartyUser(
       'facebook',
@@ -256,6 +250,9 @@ describe('AuthService.findOrCreateThirdPartyUser – disableSignup gate', () => 
       {}
     );
 
-    expect(result.user.email).toBe('');
+    // An empty email is never used as a lookup key or stored
+    expect(mockPool.query).toHaveBeenCalledOnce();
+    expect(result.user.email).toBe(`${result.user.id}@users.noreply.oauth.local`);
+    expect(result.user.emailVerified).toBe(false);
   });
 });

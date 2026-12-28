@@ -5,6 +5,7 @@ import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import type { GitHubUserInfo, GitHubEmailInfo, OAuthUserData } from '@/types/auth.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 
 /**
  * GitHub OAuth Service
@@ -151,31 +152,60 @@ export class GitHubOAuthProvider implements OAuthProvider {
         },
       });
 
-      // GitHub doesn't always return email in user endpoint
-      let email = userResponse.data.email;
-
-      if (!email) {
-        const emailResponse = await axios.get('https://api.github.com/user/emails', {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        });
-
-        const primaryEmail = emailResponse.data.find((e: GitHubEmailInfo) => e.primary);
-        email = primaryEmail ? primaryEmail.email : emailResponse.data[0]?.email;
-      }
+      const profileEmail: string = userResponse.data.email || '';
+      const { email, verified } = await this.getEmail(accessToken, profileEmail);
 
       return {
         id: userResponse.data.id,
         login: userResponse.data.login,
         name: userResponse.data.name,
-        email: email || `${userResponse.data.login}@users.noreply.github.com`,
+        email,
+        email_verified: verified,
         avatar_url: userResponse.data.avatar_url,
       };
     } catch (error) {
       logger.error('GitHub user info retrieval failed:', error);
       throw new Error(`Failed to get GitHub user info: ${error}`);
     }
+  }
+
+  /**
+   * Pick an address GitHub reports as verified, else an unverified one. Only
+   * `/user/emails` carries that flag; the profile email alone is not evidence.
+   */
+  private async getEmail(
+    accessToken: string,
+    profileEmail: string
+  ): Promise<{ email: string; verified: boolean }> {
+    let emails: GitHubEmailInfo[] = [];
+    try {
+      const response = await axios.get('https://api.github.com/user/emails', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        params: { per_page: 100 },
+      });
+      if (Array.isArray(response.data)) {
+        emails = response.data;
+      }
+    } catch (error) {
+      // Needs the user:email scope. Already-linked users must still be able to sign in
+      // without it, so fall back to an unverified email instead of failing.
+      logger.warn('Could not read GitHub email addresses; treating the email as unverified', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    const verified = emails.filter((entry) => isVerifiedClaim(entry.verified) && entry.email);
+    const chosen =
+      verified.find((entry) => entry.email.toLowerCase() === profileEmail.toLowerCase()) ??
+      verified.find((entry) => entry.primary) ??
+      verified[0];
+    if (chosen) {
+      return { email: chosen.email, verified: true };
+    }
+    const claimed = profileEmail || emails.find((entry) => entry.primary)?.email || '';
+    return { email: claimed, verified: false };
   }
 
   /**
@@ -191,11 +221,11 @@ export class GitHubOAuthProvider implements OAuthProvider {
 
     // Transform GitHub user info to generic format
     const userName = githubUserInfo.name || githubUserInfo.login;
-    const email = githubUserInfo.email || `${githubUserInfo.login}@users.noreply.github.com`;
     return {
       provider: 'github',
       providerId: githubUserInfo.id.toString(),
-      email,
+      email: githubUserInfo.email || '',
+      emailVerified: isVerifiedClaim(githubUserInfo.email_verified),
       userName,
       avatarUrl: githubUserInfo.avatar_url || '',
       identityData: githubUserInfo,
@@ -209,16 +239,16 @@ export class GitHubOAuthProvider implements OAuthProvider {
     const providerId = String(payloadData.providerId ?? '');
     const name = String(payloadData.name ?? '');
     const login = String(payloadData.login ?? '');
-    const emailField = String(payloadData.email ?? '');
+    const email = String(payloadData.email ?? '');
     const avatar = String(payloadData.avatar ?? '');
 
     const userName = name || login;
-    const email = emailField || `${login}@users.noreply.github.com`;
 
     return {
       provider: 'github',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName,
       avatarUrl: avatar,
       identityData: payloadData,

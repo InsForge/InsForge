@@ -4,6 +4,7 @@ import { getApiBaseUrl } from '@/utils/environment.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 import type { LinkedInUserInfo, OAuthUserData } from '@/types/auth.js';
 
 /**
@@ -196,7 +197,7 @@ export class LinkedInOAuthProvider implements OAuthProvider {
       return {
         sub: String(payload.sub),
         email: (payload.email as string) || '',
-        email_verified: Boolean(payload.email_verified),
+        email_verified: isVerifiedClaim(payload.email_verified),
         name: (payload.name as string) || '',
         picture: (payload.picture as string) || '',
         given_name: (payload.given_name as string) || '',
@@ -230,6 +231,7 @@ export class LinkedInOAuthProvider implements OAuthProvider {
       provider: 'linkedin',
       providerId: linkedinUserInfo.sub,
       email: linkedinUserInfo.email,
+      emailVerified: isVerifiedClaim(linkedinUserInfo.email_verified),
       userName,
       avatarUrl: linkedinUserInfo.picture || '',
       identityData: linkedinUserInfo,
@@ -251,6 +253,7 @@ export class LinkedInOAuthProvider implements OAuthProvider {
       provider: 'linkedin',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName,
       avatarUrl: avatar,
       identityData: payloadData,

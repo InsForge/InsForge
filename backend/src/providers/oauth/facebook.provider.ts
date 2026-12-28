@@ -4,6 +4,7 @@ import { getApiBaseUrl } from '@/utils/environment.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 import type { FacebookUserInfo, OAuthUserData } from '@/types/auth.js';
 
 /**
@@ -178,6 +179,9 @@ export class FacebookOAuthProvider implements OAuthProvider {
       provider: 'facebook',
       providerId: facebookUserInfo.id,
       email,
+      // The Graph API does not say whether `email` is verified; its deprecated `verified`
+      // field is about the account, not the address.
+      emailVerified: false,
       userName,
       avatarUrl,
       identityData: facebookUserInfo,
@@ -205,6 +209,7 @@ export class FacebookOAuthProvider implements OAuthProvider {
       provider: 'facebook',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName,
       avatarUrl,
       identityData: payloadData,

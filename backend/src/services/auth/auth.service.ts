@@ -34,6 +34,7 @@ import { NEXT_ACTIONS } from '@/utils/next-actions.js';
 import { EmailService } from '@/services/email/email.service.js';
 import { XOAuthProvider } from '@/providers/oauth/x.provider.js';
 import { AppleOAuthProvider } from '@/providers/oauth/apple.provider.js';
+import { isVerifiedClaim } from '@/providers/oauth/email-verification.js';
 import { getApiBaseUrl } from '@/utils/environment.js';
 import { appConfig } from '@/infra/config/app.config.js';
 import {
@@ -857,6 +858,10 @@ export class AuthService {
   /**
    * Find or create third-party user (main OAuth user handler)
    * Adapted from 3-table to 2-table structure
+   *
+   * `emailVerified` must be true only when the provider explicitly asserted that `email`
+   * is verified; it defaults to false. Only a verified email can select an existing
+   * account or be stored as a new account's address.
    */
   async findOrCreateThirdPartyUser(
     provider: string,
@@ -874,9 +879,24 @@ export class AuthService {
       | XUserInfo
       | AppleUserInfo
       | Record<string, unknown>,
-    options?: { requireEmailForNewAccount?: boolean }
+    options?: {
+      emailVerified?: boolean;
+      emailIsPlaceholder?: boolean;
+      requireEmailForNewAccount?: boolean;
+    }
   ): Promise<CreateSessionResponse> {
     const pool = this.getPool();
+    const providerEmail = email.trim();
+    const emailVerified = options?.emailVerified === true && providerEmail !== '';
+
+    // Without a provider ID, different people would share one identity
+    if (!providerId) {
+      throw new AppError(
+        'The OAuth provider did not return a user identifier.',
+        400,
+        ERROR_CODES.INVALID_INPUT
+      );
+    }
 
     // First, try to find existing user by provider ID in auth.user_providers table
     const accountResult = await pool.query(
@@ -892,11 +912,14 @@ export class AuthService {
         [provider, providerId]
       );
 
-      // Update email_verified to true if not already verified (OAuth login means email is trusted)
-      await pool.query(
-        'UPDATE auth.users SET email_verified = true WHERE id = $1 AND email_verified = false',
-        [account.user_id]
-      );
+      // Mark the account verified only if the provider verified the address it holds
+      if (emailVerified) {
+        await pool.query(
+          `UPDATE auth.users SET email_verified = true
+           WHERE id = $1 AND email_verified = false AND lower(email) = lower($2)`,
+          [account.user_id, providerEmail]
+        );
+      }
 
       const dbUser = await this.getUserById(account.user_id);
       if (!dbUser) {
@@ -913,7 +936,7 @@ export class AuthService {
       return { user, accessToken };
     }
 
-    if (options?.requireEmailForNewAccount && !email) {
+    if (options?.requireEmailForNewAccount && !providerEmail) {
       throw new AppError(
         'A verified email address is required to create or link an OAuth account.',
         400,
@@ -921,18 +944,29 @@ export class AuthService {
       );
     }
 
-    // If not found by provider_id, try to find by email in _user table
-    const existingUserResult = await pool.query(
-      `SELECT *
+    // If not found by provider_id, try to find by email in _user table.
+    // Never look up an empty email: it would match any other account without one.
+    const existingUserResult = providerEmail
+      ? await pool.query(
+          `SELECT *
        FROM auth.users
        WHERE lower(email) = lower($1)
        ORDER BY created_at ASC
        LIMIT 1`,
-      [email]
-    );
+          [providerEmail]
+        )
+      : { rows: [] };
     const existingUser = existingUserResult.rows[0];
 
-    if (existingUser) {
+    if (existingUser && !emailVerified && !options?.emailIsPlaceholder) {
+      throw new AppError(
+        'An account with this email already exists, and the OAuth provider did not confirm that the email is verified. Sign in with your existing method.',
+        409,
+        ERROR_CODES.AUTH_EMAIL_EXISTS
+      );
+    }
+
+    if (existingUser && emailVerified) {
       // Found existing user by email, create auth.user_providers record to link OAuth
       await pool.query(
         `
@@ -945,7 +979,7 @@ export class AuthService {
         [existingUser.id, provider, providerId, JSON.stringify(identityData)]
       );
 
-      // Update email_verified to true (OAuth login means email is trusted)
+      // The provider verified this address
       await pool.query(
         'UPDATE auth.users SET email_verified = true WHERE id = $1 AND email_verified = false',
         [existingUser.id]
@@ -971,7 +1005,8 @@ export class AuthService {
     // create a brand-new user. Honor the project-level signup gate before
     // creating, so a flipped "disable new user signups" toggle also blocks
     // first-time OAuth signups (existing OAuth users can still sign in above).
-    const { disableSignup } = await AuthConfigService.getInstance().getAuthConfig();
+    const { disableSignup, requireEmailVerification } =
+      await AuthConfigService.getInstance().getAuthConfig();
     if (disableSignup) {
       throw new AppError(
         'User signups are disabled for this project.',
@@ -980,11 +1015,31 @@ export class AuthService {
       );
     }
 
+    // Providers that never report an address (X) have nothing to verify
+    if (requireEmailVerification && !emailVerified && !options?.emailIsPlaceholder) {
+      throw new AppError(
+        'This project requires a verified email, and the OAuth provider did not confirm one. Verify your email with the provider or use another sign-in method.',
+        403,
+        ERROR_CODES.AUTH_NEED_VERIFICATION
+      );
+    }
+
+    // An unverified address may belong to someone else, so it must not become the
+    // account's email: it would reserve that address, and appear in access tokens, on the
+    // provider's word alone. Such accounts get a unique undeliverable address instead;
+    // what the provider reported stays in auth.user_providers.provider_data.
+    const userId = crypto.randomUUID();
+    const canUseProviderEmail = emailVerified || (options?.emailIsPlaceholder && !existingUser);
+    const accountEmail =
+      canUseProviderEmail && providerEmail ? providerEmail : `${userId}@users.noreply.oauth.local`;
+
     // Create new user with OAuth data
     return this.createThirdPartyUser(
+      userId,
       provider,
       userName,
-      email,
+      accountEmail,
+      emailVerified,
       providerId,
       identityData,
       avatarUrl
@@ -995,9 +1050,11 @@ export class AuthService {
    * Create new third-party user
    */
   private async createThirdPartyUser(
+    userId: string,
     provider: string,
     userName: string,
     email: string,
+    emailVerified: boolean,
     providerId: string,
     identityData:
       | GoogleUserInfo
@@ -1011,8 +1068,6 @@ export class AuthService {
       | Record<string, unknown>,
     avatarUrl: string
   ): Promise<CreateSessionResponse> {
-    const userId = crypto.randomUUID();
-
     const pool = this.getPool();
     const client = await pool.connect();
 
@@ -1024,9 +1079,9 @@ export class AuthService {
       await client.query(
         `
         INSERT INTO auth.users (id, email, profile, email_verified, created_at, updated_at)
-        VALUES ($1, $2, $3::jsonb, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES ($1, $2, $3::jsonb, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       `,
-        [userId, email, profile]
+        [userId, email, profile, emailVerified]
       );
 
       // Create auth.user_providers record
@@ -1046,7 +1101,7 @@ export class AuthService {
       const user: UserSchema = {
         id: userId,
         email,
-        emailVerified: true,
+        emailVerified,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         profile: { name: userName, avatar_url: avatarUrl },
@@ -1062,6 +1117,14 @@ export class AuthService {
       return { user, accessToken };
     } catch (error) {
       await client.query('ROLLBACK');
+      // Postgres unique_violation: a concurrent request created this account first
+      if (error && typeof error === 'object' && 'code' in error && error.code === '23505') {
+        throw new AppError(
+          'An account for this sign-in already exists. Please try again.',
+          409,
+          ERROR_CODES.AUTH_EMAIL_EXISTS
+        );
+      }
       throw error;
     } finally {
       client.release();
@@ -1216,7 +1279,8 @@ export class AuthService {
       userData.email,
       userData.userName,
       userData.avatarUrl,
-      userData.identityData
+      userData.identityData,
+      { emailVerified: userData.emailVerified, emailIsPlaceholder: userData.emailIsPlaceholder }
     );
   }
 
@@ -1269,7 +1333,8 @@ export class AuthService {
       userData.email,
       userData.userName,
       userData.avatarUrl,
-      userData.identityData
+      userData.identityData,
+      { emailVerified: userData.emailVerified, emailIsPlaceholder: userData.emailIsPlaceholder }
     );
   }
 
@@ -1315,6 +1380,7 @@ export class AuthService {
           provider: 'google',
           providerId: googleUserInfo.sub,
           email: googleUserInfo.email,
+          emailVerified: isVerifiedClaim(googleUserInfo.email_verified),
           userName,
           avatarUrl: googleUserInfo.picture || '',
           identityData: googleUserInfo,
@@ -1356,6 +1422,7 @@ export class AuthService {
           provider: 'apple',
           providerId: appleUserInfo.sub,
           email,
+          emailVerified: email !== '',
           userName,
           avatarUrl: '',
           identityData: appleUserInfo,
@@ -1379,7 +1446,10 @@ export class AuthService {
       userData.userName,
       userData.avatarUrl,
       userData.identityData,
-      provider === 'apple' ? { requireEmailForNewAccount: true } : undefined
+      {
+        emailVerified: userData.emailVerified,
+        ...(provider === 'apple' ? { requireEmailForNewAccount: true } : {}),
+      }
     );
   }
 

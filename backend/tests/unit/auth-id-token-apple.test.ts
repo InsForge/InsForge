@@ -156,7 +156,7 @@ describe('AuthService native ID-token sign-in', () => {
       'First Sign In Name',
       '',
       expect.objectContaining({ sub: 'apple-subject', is_private_email: true }),
-      { requireEmailForNewAccount: true }
+      { emailVerified: true, requireEmailForNewAccount: true }
     );
   });
 
@@ -279,7 +279,7 @@ describe('AuthService native ID-token sign-in', () => {
       'Apple User',
       '',
       { sub: 'apple-subject', email: 'relay@example.com' },
-      { requireEmailForNewAccount: true }
+      { emailVerified: true, requireEmailForNewAccount: true }
     );
 
     expect(mocks.pool.query.mock.calls[1]?.[0]).toContain('lower(email) = lower($1)');
@@ -290,10 +290,11 @@ describe('AuthService native ID-token sign-in', () => {
     );
   });
 
-  it('keeps Google ID-token sign-in behavior unchanged', async () => {
+  it('passes the Google email verification claim on', async () => {
     mocks.verifyGoogleIdToken.mockResolvedValue({
       sub: 'google-subject',
       email: 'google@example.com',
+      email_verified: true,
       name: 'Google User',
       picture: 'https://example.com/avatar.png',
     });
@@ -308,7 +309,7 @@ describe('AuthService native ID-token sign-in', () => {
       'Google User',
       'https://example.com/avatar.png',
       expect.objectContaining({ sub: 'google-subject' }),
-      undefined
+      { emailVerified: true }
     );
   });
 });
