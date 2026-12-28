@@ -919,16 +919,16 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, matches an existing user | The provider is linked to that user, and the user's email is marked verified. |
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
-| Not verified or missing (custom providers must return an email), no match | A new user is created with `emailVerified: false` and a generated `<user id>@users.noreply.oauth.local` address. If the project requires email verification, sign-in fails instead. |
+| Not verified or missing (custom providers must return an email), no match | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
 
 Where the verification state comes from:
 
-- **Google, LinkedIn, Apple, and custom providers**: the `email_verified` claim. A custom provider must return `email_verified: true` from its UserInfo endpoint, and sign-in fails if it returns no email at all.
+- **Google, LinkedIn, Apple, and custom providers**: the `email_verified` claim. A custom provider's UserInfo endpoint must return an email, or sign-in fails. The email counts as verified only if the endpoint also returns `email_verified: true`.
 - **GitHub**: the `verified` flag of the user's email addresses. This needs the `user:email` scope, which is requested by default.
 - **Discord**: the user's `verified` flag.
 - **Microsoft**: the `xms_edov` claim of the ID token. Microsoft does not send it by default. Add `email` and `xms_edov` as [optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) for ID tokens in your app registration. The provider's scopes must also include `openid` and `email`, which is the default for newly added configurations; one added earlier with only `User.Read` has to be updated. Otherwise Microsoft emails are treated as not verified.
 - **Facebook**: Facebook does not report whether an email is verified, so it is treated as not verified.
-- **X**: X does not share an email. New users get a generated address and can sign in even if the project requires email verification.
+- **X**: X does not share an email. New users get a generated address, normally `<username>@users.noreply.x.local`, and can sign in even if the project requires email verification.
 
 ---
 
