@@ -525,6 +525,57 @@ describe('new identity whose provider did not verify the email', () => {
   });
 });
 
+// Lowercasing in Unicode turns the Kelvin sign and the dotted capital I into plain k and i
+describe.each([
+  ['\u212Aim', 'kim'],
+  ['m\u0130ke', 'mike'],
+])('addresses that only look alike after lowercasing: %s and %s', (other, ascii) => {
+  it.each(PROOFS)('stay separate accounts: %s', async (_name, prove) => {
+    const domain = `d${++counter}.example.com`;
+    const { user } = await signInWithProvider('google', `o-${domain}`, `${other}@${domain}`);
+
+    const owner = await prove(`${ascii}@${domain}`);
+
+    expect(owner.body.user.id).not.toBe(user.id);
+    expect(owner.body.user.email).toBe(`${ascii}@${domain}`);
+  });
+
+  it('stay separate when the plain address was there first', async () => {
+    const domain = `d${++counter}.example.com`;
+    const { user } = await signInWithProvider('google', `a-${domain}`, `${ascii}@${domain}`);
+
+    const second = await signInWithProvider('google', `o-${domain}`, `${other}@${domain}`);
+
+    expect(second.user.id).not.toBe(user.id);
+  });
+
+  it('do not verify an account that is already linked to the identity', async () => {
+    const email = `${ascii}@d${++counter}.example.com`;
+    const { user } = await register(email);
+    await addProvider(user.id, 'google', `g-${email}`);
+
+    const { user: after } = await signInWithProvider(
+      'google',
+      `g-${email}`,
+      email.replace(ascii, other)
+    );
+
+    expect(after).toMatchObject({ id: user.id, emailVerified: false });
+  });
+});
+
+it('email case is still ignored, and identical non-ASCII addresses still match', async () => {
+  const domain = `d${++counter}.example.com`;
+  for (const [first, second] of [
+    ['Bob', 'bOB'],
+    ['m\u0130ke', 'm\u0130ke'],
+  ]) {
+    const { user } = await signInWithProvider('google', `1-${first}`, `${first}@${domain}`);
+    const again = await signInWithProvider('github', `2-${first}`, `${second}@${domain}`);
+    expect(again.user.id).toBe(user.id);
+  }
+});
+
 describe('session tokens', () => {
   it('a refresh token is not accepted as an access token', async () => {
     const session = await register(newEmail());

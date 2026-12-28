@@ -21,3 +21,20 @@ export function normalizeClaimedEmail(email: string): string {
   const parsed = emailSchema.max(254).safeParse(email.trim());
   return parsed.success && !isPlaceholderEmail(parsed.data) ? parsed.data : '';
 }
+
+/**
+ * SQL condition: the address in `auth.users` is the one in parameter `param`. Case is ignored
+ * only between plain ASCII addresses. Lowercasing in Unicode can turn a different address into
+ * the same text (the Kelvin sign becomes k), so any other address has to match exactly.
+ */
+export function emailMatches(param: `$${number}`): string {
+  const isAscii = (value: string) => `octet_length(${value}) = char_length(${value})`;
+  return `(email = ${param} OR (lower(email) = lower(${param})
+           AND ${isAscii('email')} AND ${isAscii(param)}))`;
+}
+
+/** The same comparison as `emailMatches`, for two addresses at hand. */
+export function isSameEmail(a: string, b: string): boolean {
+  const isAscii = (value: string) => Buffer.byteLength(value) === value.length;
+  return a === b || (isAscii(a) && isAscii(b) && a.toLowerCase() === b.toLowerCase());
+}

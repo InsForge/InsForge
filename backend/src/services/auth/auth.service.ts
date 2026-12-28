@@ -3,7 +3,12 @@ import crypto from 'crypto';
 import type { Pool, PoolClient } from 'pg';
 import { DatabaseManager } from '@/infra/database/database.manager.js';
 import { TokenManager } from '@/infra/security/token.manager.js';
-import { generatedEmail, normalizeClaimedEmail } from '@/services/auth/provider-email.js';
+import {
+  emailMatches,
+  generatedEmail,
+  isSameEmail,
+  normalizeClaimedEmail,
+} from '@/services/auth/provider-email.js';
 import { sessionEvents } from '@/infra/security/session-events.js';
 import logger from '@/utils/logger.js';
 import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
@@ -375,7 +380,7 @@ export class AuthService {
 
       const locked = await client.query(
         `SELECT email_verified FROM auth.users
-         WHERE id = $1 AND lower(email) = lower($2)
+         WHERE id = $1 AND ${emailMatches('$2')}
          FOR UPDATE`,
         [userId, email]
       );
@@ -491,7 +496,7 @@ export class AuthService {
         let existingUser = await client.query(
           `SELECT id, email_verified
            FROM auth.users
-           WHERE lower(email) = $1
+           WHERE ${emailMatches('$1')}
            ORDER BY created_at ASC
            LIMIT 1
            FOR UPDATE`,
@@ -526,7 +531,7 @@ export class AuthService {
             existingUser = await client.query(
               `SELECT id, email_verified
                FROM auth.users
-               WHERE lower(email) = $1
+               WHERE ${emailMatches('$1')}
                ORDER BY created_at ASC
                LIMIT 1
                FOR UPDATE`,
@@ -1046,11 +1051,7 @@ export class AuthService {
 
     if (account) {
       // Mark the account verified only if the provider verified the address it holds
-      if (
-        emailVerified &&
-        !account.email_verified &&
-        account.email.toLowerCase() === providerEmail.toLowerCase()
-      ) {
+      if (emailVerified && !account.email_verified && isSameEmail(account.email, providerEmail)) {
         await this.linkVerifiedIdentity(
           account.user_id,
           providerEmail,
@@ -1091,7 +1092,7 @@ export class AuthService {
       ? await pool.query(
           `SELECT *
        FROM auth.users
-       WHERE lower(email) = lower($1)
+       WHERE ${emailMatches('$1')}
        ORDER BY created_at ASC
        LIMIT 1`,
           [providerEmail]

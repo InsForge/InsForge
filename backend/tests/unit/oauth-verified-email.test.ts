@@ -150,7 +150,7 @@ async function runSql(sql: string, params: unknown[] = []): Promise<{ rows: unkn
   if (text.startsWith('UPDATE auth.user_providers')) {
     return { rows: [] };
   }
-  if (text.startsWith('SELECT * FROM auth.users WHERE lower(email)')) {
+  if (text.startsWith('SELECT * FROM auth.users WHERE (email = $1')) {
     const email = String(params[0]).toLowerCase();
     return { rows: users.filter((u) => u.email.toLowerCase() === email).slice(0, 1) };
   }
