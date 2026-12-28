@@ -3,9 +3,10 @@
  * verified OAuth identity or an email code. Runs the real routes and services against the
  * real schema.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import jwt from 'jsonwebtoken';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Pool as PgPool } from 'pg';
 import type { AuthService as AuthServiceType } from '../../src/services/auth/auth.service.js';
@@ -586,7 +587,6 @@ describe('session tokens', () => {
 
   it('refresh tokens issued before the upgrade keep working', async () => {
     const { user } = await register(newEmail());
-    const { default: jwt } = await import('jsonwebtoken');
     const legacy = jwt.sign(
       { sub: user.id, type: 'refresh', iss: 'insforge', csrfNonce: 'nonce', sessionType: 'user' },
       process.env.JWT_SECRET as string,
@@ -594,6 +594,49 @@ describe('session tokens', () => {
     );
 
     expect((await refresh(legacy)).status).toBe(200);
+  });
+});
+
+describe('realtime connections with tokens that carry no session version', () => {
+  const token = (sub: string) =>
+    jwt.sign({ sub, email: 'a@example.com', role: 'authenticated' }, process.env.JWT_SECRET!, {
+      expiresIn: '15m',
+    });
+  const staysOpen = async (sub: string) => {
+    const socket = await connectSocket(token(sub));
+    const open = await Promise.race([
+      socket.closed.then(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 300)),
+    ]);
+    socket.close();
+    return open;
+  };
+
+  it('are closed if the token is from before the upgrade and its session has ended', async () => {
+    const email = newEmail();
+    const { user } = await register(email);
+    expect(await staysOpen(user.id)).toBe(true);
+
+    await resetPassword(email, 'code');
+
+    expect(await staysOpen(user.id)).toBe(false);
+  });
+
+  it('stay open for third-party tokens', async () => {
+    expect(await staysOpen('user_2abc')).toBe(true);
+    expect(await staysOpen(randomUUID())).toBe(true);
+  });
+
+  it('stay open once every token from before the upgrade has expired', async () => {
+    const email = newEmail();
+    const { user } = await register(email);
+    await resetPassword(email, 'code');
+    const uptime = vi.spyOn(process, 'uptime').mockReturnValue(16 * 60);
+    try {
+      expect(await staysOpen(user.id)).toBe(true);
+    } finally {
+      uptime.mockRestore();
+    }
   });
 });
 

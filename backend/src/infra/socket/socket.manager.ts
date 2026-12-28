@@ -27,6 +27,9 @@ const tokenManager = TokenManager.getInstance();
 const secretService = SecretService.getInstance();
 const presenceService = RealtimePresenceService.getInstance();
 
+const ACCESS_TOKEN_LIFETIME_SECONDS = 15 * 60;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * SocketManager - Industrial-grade Socket.IO implementation
  * Infrastructure layer for real-time WebSocket communication
@@ -224,18 +227,24 @@ export class SocketManager {
 
   /**
    * A connection outlives the access token that opened it, so check the token's session here.
-   * Tokens without a version (third-party ones) have no session of ours to check.
+   * Third-party tokens have no version and no session of ours to check. Ours had none before
+   * migration 068 either, and count as 0. The upgrade restarts this process, so those are only
+   * around until an access token issued before the start has expired.
    */
   private async disconnectIfSessionEnded(socket: Socket): Promise<void> {
     const { user, sessionVersion } = socket.data;
-    if (sessionVersion === undefined) {
+    const mayPredateVersions =
+      process.uptime() < ACCESS_TOKEN_LIFETIME_SECONDS && UUID_PATTERN.test(user?.id ?? '');
+    if (sessionVersion === undefined && !mayPredateVersions) {
       return;
     }
     try {
       const result = await DatabaseManager.getInstance()
         .getPool()
         .query('SELECT session_version FROM auth.users WHERE id = $1', [user.id]);
-      if (result.rows[0]?.session_version === sessionVersion) {
+      const current: number | undefined = result.rows[0]?.session_version;
+      const isThirdParty = sessionVersion === undefined && current === undefined;
+      if (isThirdParty || current === (sessionVersion ?? 0)) {
         return;
       }
       logger.info('Disconnecting socket of an ended session', { socketId: socket.id });
