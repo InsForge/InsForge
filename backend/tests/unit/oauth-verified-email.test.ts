@@ -278,11 +278,14 @@ const microsoftWith = async (
   answerGet({ 'https://graph.microsoft.com/v1.0/me': { id: SUBJECT, ...graph } });
   return service.handleOAuthCallback('microsoft', { code: nextCode() });
 };
-const microsoft: SignIn = (email, verified) =>
+const microsoftEdov: SignIn = (email, edov) =>
   microsoftWith(
     { ...claim('mail', email) },
-    { ...claim('email', email), ...claim('xms_edov', verified) }
+    { ...claim('email', email), ...claim('xms_edov', edov) }
   );
+// Microsoft's string form of true is "1"
+const microsoft: SignIn = (email, verified) =>
+  microsoftEdov(email, verified === 'true' ? '1' : verified);
 
 const facebook: SignIn = (email) => {
   answerGet({
@@ -522,12 +525,8 @@ describe('provider specifics', () => {
     expect(existingUser().email_verified).toBe(false);
   });
 
-  it('Microsoft: accepts xms_edov sent as the string "1"', async () => {
-    await expect(microsoft(EMAIL, '1')).resolves.toMatchObject({ user: { id: EXISTING_ID } });
-  });
-
-  it.each([1, 0, '0', 'yes'])('Microsoft: does not accept xms_edov %j', async (value) => {
-    await expect(microsoft(EMAIL, value)).rejects.toMatchObject({ statusCode: 409 });
+  it.each([1, 0, '0', 'true', 'yes'])('Microsoft: does not accept xms_edov %j', async (value) => {
+    await expect(microsoftEdov(EMAIL, value)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('Microsoft: a verified ID-token email does not vouch for a different Graph address', async () => {
@@ -604,6 +603,7 @@ describe('when the provider cannot be asked whether the email is verified', () =
     ['non-200 response', () => new errors.JOSEError('Expected 200 OK')],
     ['malformed key set', () => new errors.JWKSInvalid()],
     ['network error', () => new TypeError('fetch failed')],
+    ['unknown key', () => new errors.JWKSNoMatchingKey()],
   ];
   const failures: Array<[string, string, () => Promise<unknown>]> = [
     ...githubFailures.map(([name, answer]): [string, string, () => Promise<unknown>] => [
@@ -688,9 +688,9 @@ describe('when the provider cannot be asked whether the email is verified', () =
     });
   });
 
-  it('Microsoft: a token signed by an unknown key counts as unverified', async () => {
+  it('Microsoft: a token whose signature is wrong counts as unverified', async () => {
     await expect(
-      microsoftKeysFail(new errors.JWKSNoMatchingKey(), { xms_edov: true })
+      microsoftKeysFail(new errors.JWSSignatureVerificationFailed(), { xms_edov: true })
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 });

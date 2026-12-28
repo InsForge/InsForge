@@ -923,7 +923,7 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 
 If the project disables signups, no new user is created and sign-in fails in both "no match" cases.
 
-If the provider cannot be asked at that moment, for example because GitHub times out, a new identity is not linked and no user is created. Sign-in fails with a message asking the user to try again. Users who are already linked can still sign in.
+If GitHub's email addresses or Microsoft's signing keys cannot be loaded at that moment, a new identity is not linked and no user is created. Sign-in fails with a message asking the user to try again. Users who are already linked can still sign in during these two lookup failures, but not when another part of the provider's sign-in fails.
 
 Where the verification state comes from:
 

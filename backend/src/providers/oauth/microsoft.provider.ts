@@ -261,19 +261,22 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
 
   private isDomainOwnerVerified(xmsEdov: unknown): boolean {
     // Documented as a boolean, but Microsoft also sends it as the string "1"
-    return isVerifiedClaim(xmsEdov) || xmsEdov === '1';
+    return xmsEdov === true || xmsEdov === '1';
   }
 
   /**
    * True when the token itself was found invalid, which trying again cannot change. Anything
-   * else means the signing keys could not be loaded: jose reports a timeout, a bad key set, a
-   * generic error for a non-200 or non-JSON response, and passes network errors through.
+   * else means the right signing key could not be loaded: jose reports a timeout, a bad key
+   * set, a generic error for a non-200 or non-JSON response, and passes network errors
+   * through. An unknown key counts too: after a key rotation jose does not refetch the set
+   * until its cooldown ends, so a valid token can fail this way for a short time.
    */
   private isTokenRejection(error: unknown): boolean {
     return (
       error instanceof errors.JOSEError &&
       !(error instanceof errors.JWKSTimeout) &&
       !(error instanceof errors.JWKSInvalid) &&
+      !(error instanceof errors.JWKSNoMatchingKey) &&
       error.code !== errors.JOSEError.code
     );
   }
