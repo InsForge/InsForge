@@ -38,6 +38,7 @@ let auth: AuthServiceType;
 let pkce: PKCEServiceType;
 let sockets: SocketManagerType;
 let createSignInCode: (email: string) => Promise<string>;
+let createResetToken: (email: string, delivery: 'link' | 'code') => Promise<string>;
 
 let counter = 0;
 const newEmail = () => `user${++counter}@example.com`;
@@ -163,7 +164,7 @@ beforeAll(async () => {
   const { errorMiddleware } = await import('../../src/api/middlewares/error.js');
   const { AuthService } = await import('../../src/services/auth/auth.service.js');
   const { OAuthPKCEService } = await import('../../src/services/auth/oauth-pkce.service.js');
-  const { AuthOTPService, OTPPurpose } =
+  const { AuthOTPService, OTPPurpose, OTPType } =
     await import('../../src/services/auth/auth-otp.service.js');
   const { SocketManager } = await import('../../src/infra/socket/socket.manager.js');
   auth = AuthService.getInstance();
@@ -171,6 +172,14 @@ beforeAll(async () => {
   sockets = SocketManager.getInstance();
   createSignInCode = async (email) =>
     (await AuthOTPService.getInstance().createEmailOTP(email, OTPPurpose.SIGN_IN)).otp;
+  createResetToken = async (email, delivery) => {
+    const otps = AuthOTPService.getInstance();
+    if (delivery === 'link') {
+      return (await otps.createEmailOTP(email, OTPPurpose.RESET_PASSWORD, OTPType.HASH_TOKEN)).otp;
+    }
+    const { otp } = await otps.createEmailOTP(email, OTPPurpose.RESET_PASSWORD);
+    return (await otps.exchangeCodeForToken(email, OTPPurpose.RESET_PASSWORD, otp)).token;
+  };
 
   const app = express();
   app.set('trust proxy', true);
@@ -367,6 +376,52 @@ describe('verified OAuth sign-in', () => {
     expect(await providersOf(earlier.user.id)).toEqual(['google']);
     expect((await login(email)).status).toBe(401);
     expect((await refresh(earlier.refreshToken)).status).toBe(401);
+  });
+});
+
+const NEW_PASSWORD = 'second-password';
+const resetPassword = async (email: string, delivery: 'link' | 'code') =>
+  call('POST', '/email/reset-password', {
+    newPassword: NEW_PASSWORD,
+    otp: await createResetToken(email, delivery),
+  });
+
+describe.each(['link', 'code'] as const)('password reset by emailed %s', (delivery) => {
+  it('on an unverified account keeps only the new password', async () => {
+    const email = newEmail();
+    const earlier = await register(email);
+    await addProvider(earlier.user.id, 'microsoft', `m-${email}`);
+    const pendingCode = await callbackCode('microsoft', `m-${email}`, email, false);
+    const socket = await connectSocket(earlier.accessToken);
+
+    expect((await resetPassword(email, delivery)).status).toBe(200);
+
+    expect({
+      earlierRefresh: (await refresh(earlier.refreshToken)).status,
+      pendingCode: (await exchange(pendingCode)).status,
+      providers: await providersOf(earlier.user.id),
+      oldPassword: (await login(email)).status,
+    }).toEqual({ earlierRefresh: 401, pendingCode: 400, providers: [], oldPassword: 401 });
+    await socket.closed;
+    const owner = await login(email, NEW_PASSWORD);
+    expect(owner.body.user).toMatchObject({ id: earlier.user.id, emailVerified: true });
+    expect((await refresh(owner.body.refreshToken)).status).toBe(200);
+  });
+
+  it('on a verified account keeps provider links and ends earlier sessions', async () => {
+    const email = newEmail();
+    const earlier = await register(email);
+    await addProvider(earlier.user.id, 'github', `h-${email}`);
+    await pool.query('UPDATE auth.users SET email_verified = true WHERE email = $1', [email]);
+
+    const socket = await connectSocket(earlier.accessToken);
+
+    expect((await resetPassword(email, delivery)).status).toBe(200);
+
+    expect(await providersOf(earlier.user.id)).toEqual(['github']);
+    expect((await refresh(earlier.refreshToken)).status).toBe(401);
+    await socket.closed;
+    expect((await login(email, NEW_PASSWORD)).status).toBe(200);
   });
 });
 

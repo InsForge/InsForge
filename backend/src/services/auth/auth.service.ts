@@ -338,12 +338,13 @@ export class AuthService {
   private async takeOverUnverifiedAccount(
     client: PoolClient,
     userId: string,
-    keep: { provider: string; providerId: string }
+    keep?: { provider: string; providerId: string }
   ): Promise<void> {
     await client.query(
       `DELETE FROM auth.user_providers
-       WHERE user_id = $1 AND NOT (provider = $2 AND provider_account_id = $3)`,
-      [userId, keep.provider, keep.providerId]
+       WHERE user_id = $1
+         AND ($2::text IS NULL OR NOT (provider = $2 AND provider_account_id = $3))`,
+      [userId, keep?.provider ?? null, keep?.providerId ?? null]
     );
     await client.query(
       `UPDATE auth.users
@@ -873,22 +874,31 @@ export class AuthService {
       // Hash the new password
       const hashedPassword = await bcrypt.hash(newPassword, 10);
 
-      // Update password in the database
-      const result = await client.query(
-        `UPDATE auth.users
-         SET password = $1, updated_at = NOW()
-         WHERE email = $2
-         RETURNING id`,
-        [hashedPassword, email]
+      const locked = await client.query(
+        'SELECT id, email_verified FROM auth.users WHERE email = $1 FOR UPDATE',
+        [email]
       );
-
-      if (result.rows.length === 0) {
+      if (locked.rows.length === 0) {
         throw new Error('User not found');
       }
+      const { id: userId, email_verified: emailVerified } = locked.rows[0];
 
-      const userId = result.rows[0].id;
+      // Reset tokens are only ever delivered to the mailbox, so holding one proves it
+      if (!emailVerified) {
+        await this.takeOverUnverifiedAccount(client, userId);
+      }
+
+      // A reset ends every earlier session, because the old password may have been known to
+      // someone else
+      await client.query(
+        `UPDATE auth.users
+         SET password = $1, session_version = session_version + 1, updated_at = NOW()
+         WHERE id = $2`,
+        [hashedPassword, userId]
+      );
 
       await client.query('COMMIT');
+      sessionEvents.emit('revoked', userId);
 
       logger.info('Password reset successfully with token', { userId });
 
