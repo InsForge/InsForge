@@ -6,6 +6,7 @@ import { OAuthConfigService } from '@/services/auth/oauth-config.service.js';
 import { buildSharedOAuthInitQuery } from '@/services/auth/shared-oauth.service.js';
 import type { GoogleUserInfo, OAuthUserData } from '@/types/auth.js';
 import { OAuthProvider } from './base.provider.js';
+import { isVerifiedClaim } from './email-verification.js';
 
 /**
  * Google OAuth Service
@@ -207,7 +208,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
       return {
         sub: payload.sub,
         email: payload.email || '',
-        email_verified: payload.email_verified || false,
+        email_verified: isVerifiedClaim(payload.email_verified),
         name: payload.name || '',
         picture: payload.picture || '',
         given_name: payload.given_name || '',
@@ -241,6 +242,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
       provider: 'google',
       providerId: googleUserInfo.sub,
       email: googleUserInfo.email,
+      emailVerified: isVerifiedClaim(googleUserInfo.email_verified),
       userName,
       avatarUrl: googleUserInfo.picture || '',
       identityData: googleUserInfo,
@@ -260,6 +262,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
       provider: 'google',
       providerId,
       email,
+      emailVerified: isVerifiedClaim(payloadData.emailVerified),
       userName: name || email.split('@')[0],
       avatarUrl: avatar,
       identityData: payloadData,

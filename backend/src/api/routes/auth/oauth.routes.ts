@@ -415,6 +415,7 @@ router.get('/shared/callback/:state', async (req: Request, res: Response, next: 
       // Only store minimal data - user and token are fetched fresh on exchange
       const exchangeCode = oAuthPKCEService.createCode({
         userId: result.user.id,
+        sessionVersion: result.sessionVersion,
         codeChallenge,
         provider: validatedProvider,
       });
@@ -520,6 +521,7 @@ const handleOAuthCallback = async (req: Request, res: Response, next: NextFuncti
       // Only store minimal data - user and token are fetched fresh on exchange
       const exchangeCode = oAuthPKCEService.createCode({
         userId: result.user.id,
+        sessionVersion: result.sessionVersion,
         codeChallenge,
         provider: validatedProvider,
       });
@@ -581,7 +583,9 @@ router.post('/exchange', async (req: Request, res: Response, next: NextFunction)
     if (clientType === 'web') {
       const { refreshToken, csrfToken } = tokenManager.generateRefreshTokenWithCsrf(
         result.user.id,
-        'user'
+        'user',
+        undefined,
+        result.sessionVersion
       );
       setRefreshTokenCookie(res, refreshToken);
 
@@ -591,7 +595,12 @@ router.post('/exchange', async (req: Request, res: Response, next: NextFunction)
         csrfToken,
       });
     } else {
-      const refreshToken = tokenManager.generateRefreshToken(result.user.id, 'user');
+      const refreshToken = tokenManager.generateRefreshToken(
+        result.user.id,
+        'user',
+        undefined,
+        result.sessionVersion
+      );
       successResponse(res, {
         accessToken: result.accessToken,
         user: result.user,

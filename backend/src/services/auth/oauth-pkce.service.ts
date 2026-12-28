@@ -1,9 +1,9 @@
 import crypto from 'crypto';
-import { ERROR_CODES, type CreateSessionResponse } from '@insforge/shared-schemas';
+import { ERROR_CODES } from '@insforge/shared-schemas';
 import { AppError } from '@/utils/errors.js';
-import { TokenManager } from '@/infra/security/token.manager.js';
 import logger from '@/utils/logger.js';
 import { generateSecureToken } from '@/utils/utils.js';
+import type { UserSession } from '@/types/auth.js';
 import { AuthService } from './auth.service.js';
 
 /**
@@ -12,6 +12,7 @@ import { AuthService } from './auth.service.js';
  */
 interface PKCECodeData {
   userId: string;
+  sessionVersion: number;
   provider: string;
   codeChallenge: string;
   expiresAt: Date;
@@ -58,12 +59,18 @@ export class OAuthPKCEService {
   /**
    * Create a PKCE exchange code after successful OAuth authentication.
    */
-  public createCode(data: { userId: string; codeChallenge: string; provider: string }): string {
+  public createCode(data: {
+    userId: string;
+    sessionVersion: number;
+    codeChallenge: string;
+    provider: string;
+  }): string {
     const code = generateSecureToken(this.CODE_BYTES);
     const expiresAt = new Date(Date.now() + this.CODE_EXPIRY_MINUTES * 60 * 1000);
 
     this.pkceCodes.set(code, {
       userId: data.userId,
+      sessionVersion: data.sessionVersion,
       provider: data.provider,
       codeChallenge: data.codeChallenge,
       expiresAt,
@@ -80,7 +87,7 @@ export class OAuthPKCEService {
   /**
    * Exchange a PKCE code for session tokens after validating the code verifier.
    */
-  public async exchangeCode(code: string, codeVerifier: string): Promise<CreateSessionResponse> {
+  public async exchangeCode(code: string, codeVerifier: string): Promise<UserSession> {
     const data = this.pkceCodes.get(code);
 
     if (!data) {
@@ -104,26 +111,20 @@ export class OAuthPKCEService {
     }
 
     const authService = AuthService.getInstance();
-    const tokenManager = TokenManager.getInstance();
 
-    const user = await authService.getUserSchemaById(data.userId);
-    if (!user) {
+    const dbUser = await authService.getUserById(data.userId);
+    if (!dbUser) {
       logger.error('User not found during PKCE exchange', { userId: data.userId });
       throw new AppError('User not found', 404, ERROR_CODES.AUTH_USER_NOT_FOUND);
     }
-
-    const accessToken = tokenManager.generateAccessToken({
-      sub: user.id,
-      email: user.email,
-      role: 'authenticated',
-    });
+    if (dbUser.session_version !== data.sessionVersion) {
+      logger.warn('OAuth PKCE code belongs to an ended session', { provider: data.provider });
+      throw new AppError('Invalid or expired code', 400, ERROR_CODES.INVALID_INPUT);
+    }
 
     logger.info('OAuth PKCE code successfully exchanged', { provider: data.provider });
 
-    return {
-      user,
-      accessToken,
-    };
+    return authService.createSession(dbUser);
   }
 
   /**
