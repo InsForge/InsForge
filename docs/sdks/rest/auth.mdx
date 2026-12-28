@@ -922,7 +922,7 @@ InsForge identifies returning users by the provider's user ID. For a provider id
 | Verified, no match | A new user is created with `emailVerified: true`. |
 | Not verified, matches an existing user | Sign-in fails and nothing is linked. The user signs in with their existing method. |
 | Not verified, no match | A new user is created with that address and `emailVerified: false`. If the project requires email verification, sign-in fails instead. |
-| Missing (custom providers and Microsoft with shared keys must return an email) | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead. |
+| Missing (custom providers and Microsoft with shared keys must return an email) | A new user is created with `emailVerified: false` and a generated address, normally `<user id>@users.noreply.oauth.local`. If the project requires email verification, sign-in fails instead, except for X, which never shares an email. |
 
 Emails are matched without regard to case. Addresses with non-ASCII characters have to be identical.
 
