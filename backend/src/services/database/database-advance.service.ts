@@ -38,13 +38,21 @@ export class DatabaseAdvanceService {
   /**
    * Get table data using simple SELECT query
    * More reliable than streaming for moderate datasets
+   *
+   * With textColumns, each column is selected as column::text
+   * and rows come back as arrays in that column order, so values keep the exact text
+   * Postgres gives for them instead of node-postgres' JavaScript conversions.
    */
-  private async getTableData(
+  private async getTableData<Row = Record<string, unknown>>(
     client: PoolClient,
     table: string,
-    rowLimit: number | undefined
-  ): Promise<{ rows: Record<string, unknown>[]; totalRows: number; wasTruncated: boolean }> {
-    const safeTable = pgFormat('SELECT * FROM %I', table);
+    rowLimit: number | undefined,
+    textColumns?: string[]
+  ): Promise<{ rows: Row[]; totalRows: number; wasTruncated: boolean }> {
+    const selectList = textColumns
+      ? textColumns.map((column) => pgFormat('%I::text', column)).join(', ')
+      : '*';
+    const safeTable = `SELECT ${selectList} FROM ${pgFormat('%I', table)}`;
     const query = rowLimit ? `${safeTable} LIMIT $1` : safeTable;
     const queryParams: unknown[] = rowLimit ? [rowLimit] : [];
 
@@ -62,8 +70,10 @@ export class DatabaseAdvanceService {
       }
     }
 
-    const result = await client.query(query, queryParams);
-    const rows = result.rows || [];
+    const result = textColumns
+      ? await client.query({ text: query, values: queryParams, rowMode: 'array' })
+      : await client.query(query, queryParams);
+    const rows: Row[] = result.rows || [];
 
     if (!rowLimit) {
       totalRows = rows.length;
@@ -224,19 +234,19 @@ export class DatabaseAdvanceService {
     // Always export table schema with defaults
     const schemaResult = await client.query(
       `
-      SELECT 'CREATE TABLE IF NOT EXISTS ' || table_name || ' (' ||
-      string_agg(column_name || ' ' || 
-        CASE 
-          WHEN data_type = 'character varying' THEN 'varchar' || COALESCE('(' || character_maximum_length || ')', '')
-          WHEN data_type = 'timestamp with time zone' THEN 'timestamptz'
-          ELSE data_type
-        END || 
-        CASE WHEN is_nullable = 'NO' THEN ' NOT NULL' ELSE '' END ||
-        CASE WHEN column_default IS NOT NULL THEN ' DEFAULT ' || column_default ELSE '' END,
-        ', ') || ');' as create_statement
-      FROM information_schema.columns 
-      WHERE table_schema = 'public' AND table_name = $1
-      GROUP BY table_name
+      SELECT 'CREATE TABLE IF NOT EXISTS ' || quote_ident(c.table_name) || ' (' ||
+      string_agg(quote_ident(c.column_name) || ' ' ||
+        -- Full type as Postgres writes it: text[], numeric(10,2), character(3), enum names
+        format_type(a.atttypid, a.atttypmod) ||
+        CASE WHEN c.is_nullable = 'NO' THEN ' NOT NULL' ELSE '' END ||
+        CASE WHEN c.column_default IS NOT NULL THEN ' DEFAULT ' || c.column_default ELSE '' END,
+        ', ' ORDER BY c.ordinal_position) || ');' as create_statement
+      FROM information_schema.columns c
+      JOIN pg_catalog.pg_attribute a
+        ON a.attrelid = (quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))::regclass
+        AND a.attname = c.column_name
+      WHERE c.table_schema = 'public' AND c.table_name = $1
+      GROUP BY c.table_name
     `,
       [table]
     );
@@ -464,30 +474,34 @@ export class DatabaseAdvanceService {
           if (includeData) {
             let tableDataSql = '';
 
-            const { rows, wasTruncated } = await this.getTableData(client, table, rowLimit);
+            // Columns in table order; regclass resolves the name like SELECT * FROM does
+            const columnsResult = await client.query(
+              `SELECT attname FROM pg_catalog.pg_attribute
+               WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped
+               ORDER BY attnum`,
+              [pgFormat('%I', table)]
+            );
+            const columns: string[] = columnsResult.rows.map(
+              (row: { attname: string }) => row.attname
+            );
+
+            // Each value is the text Postgres prints for it (column::text), so it reads
+            // back as the same value when written as a quoted literal.
+            const { rows, wasTruncated } = await this.getTableData<(string | null)[]>(
+              client,
+              table,
+              rowLimit,
+              columns
+            );
 
             if (rows.length) {
               tableDataSql += `-- Data for table: ${table}\n`;
+              const columnList = columns.map((c) => pgFormat('%I', c)).join(', ');
 
               for (const row of rows) {
-                const columns = Object.keys(row);
-                const values = Object.values(row).map((val) => {
-                  if (val === null) {
-                    return 'NULL';
-                  } else if (typeof val === 'string') {
-                    return `'${val.replace(/'/g, "''")}'`;
-                  } else if (val instanceof Date) {
-                    return `'${val.toISOString()}'`;
-                  } else if (typeof val === 'object') {
-                    // Handle JSON/JSONB columns
-                    return `'${JSON.stringify(val).replace(/'/g, "''")}'`;
-                  } else if (typeof val === 'boolean') {
-                    return val ? 'true' : 'false';
-                  } else {
-                    return String(val);
-                  }
-                });
-                tableDataSql += `INSERT INTO ${pgFormat('%I', table)} (${columns.map((c) => pgFormat('%I', c)).join(', ')}) VALUES (${values.join(', ')});\n`;
+                // %L writes NULL for null, doubles quotes, and uses E'' when backslashes occur
+                const values = row.map((val) => pgFormat('%L', val));
+                tableDataSql += `INSERT INTO ${pgFormat('%I', table)} (${columnList}) VALUES (${values.join(', ')});\n`;
               }
             }
 
