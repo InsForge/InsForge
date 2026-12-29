@@ -49,6 +49,11 @@ This directory contains deployment guides for self-hosting the InsForge platform
   - Multi-tenant: many isolated InsForge projects per host
   - Optional agent-driven deploy via MCP
 
+- **[Weeny Cloud](./deploy-to-weeny-cloud.md)** - Deploy InsForge on a Weeny Cloud VM with Docker Compose
+  - PostgreSQL, PostgREST, and the Deno runtime on the same server
+  - Private HTTPS dashboard access
+  - Local storage and database on persistent disk
+
 ### Self-Hosted PaaS
 
 - **[Coolify](./deploy-to-coolify.md)** - Deploy InsForge as a Docker Compose resource on your own Coolify instance
