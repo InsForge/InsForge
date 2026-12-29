@@ -30,10 +30,15 @@ export function errorResponse(
 
 // Returns data with PostgREST-style pagination headers ("Content-Range: start-end/total").
 export function paginatedResponse<T>(res: Response, data: T[], total: number, offset: number) {
-  const start = offset;
-  const end = Math.min(offset + data.length - 1, total - 1);
+  if (data.length === 0) {
+    // An empty page has no valid range, so use the unsatisfied-range form "*/total".
+    res.setHeader('Content-Range', `*/${total}`);
+  } else {
+    const start = offset;
+    const end = Math.min(offset + data.length - 1, total - 1);
+    res.setHeader('Content-Range', `${start}-${end}/${total}`);
+  }
 
-  res.setHeader('Content-Range', `${start}-${end}/${total}`);
   res.setHeader('Preference-Applied', 'count=exact');
 
   const statusCode = data.length < total ? 206 : 200;
