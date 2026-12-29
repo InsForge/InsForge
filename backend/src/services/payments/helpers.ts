@@ -209,3 +209,15 @@ export function normalizeStripePrice(
     syncedAt: new Date().toISOString(),
   };
 }
+
+/**
+ * Masks payment secret values (such as API secrets and webhook signing secrets)
+ * before returning them in admin config responses.
+ */
+export function maskPaymentSecret(secret: string): string {
+  if (secret.length <= 8) {
+    return '****';
+  }
+
+  return `****${secret.slice(-4)}`;
+}

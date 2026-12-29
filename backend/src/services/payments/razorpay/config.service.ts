@@ -14,6 +14,7 @@ import { toISOStringOrNull } from '@/utils/dates.js';
 import logger from '@/utils/logger.js';
 import { generateSecureToken } from '@/utils/utils.js';
 import { withPaymentSessionAdvisoryLock } from '@/services/payments/payments-advisory-lock.js';
+import { maskPaymentSecret } from '@/services/payments/helpers.js';
 import {
   RAZORPAY_ENVIRONMENTS,
   type RazorpayEnvironment,
@@ -419,10 +420,14 @@ export class RazorpayConfigService {
     secretName: string
   ): Promise<RazorpayKeyConfig> {
     const raw = await SecretService.getInstance().getSecretByKey(secretName);
+    let maskedValue: string | null = null;
+    if (raw) {
+      maskedValue = keyType === 'api_key' ? maskRazorpayKey(raw) : maskPaymentSecret(raw);
+    }
     return {
       environment,
       keyType,
-      value: raw,
+      value: maskedValue,
     };
   }
 

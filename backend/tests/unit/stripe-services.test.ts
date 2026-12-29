@@ -412,7 +412,7 @@ describe('Stripe payment services', () => {
     });
   });
 
-  it('reports Stripe key configuration from the secret store', async () => {
+  it('reports masked Stripe key configuration from the secret store', async () => {
     mockGetSecretByKey
       .mockResolvedValueOnce('sk_test_secret1234')
       .mockResolvedValueOnce('sk_live_secret5678');
@@ -421,11 +421,11 @@ describe('Stripe payment services', () => {
       keys: [
         {
           environment: 'test',
-          value: 'sk_test_secret1234',
+          value: 'masked:1234',
         },
         {
           environment: 'live',
-          value: 'sk_live_secret5678',
+          value: 'masked:5678',
         },
       ],
     });
