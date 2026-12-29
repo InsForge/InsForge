@@ -95,20 +95,28 @@ export async function handleLegacyFunctionProxy(req: Request, res: Response): Pr
     // - connection: hop-by-hop header
     // - content-encoding: node-fetch already decompresses the response,
     //   so we must not tell the client it's still compressed
+    // - access-control-allow-origin/-credentials: corsMiddleware has already
+    //   decided these for the request's Origin. A function's own CORS headers
+    //   must not reopen a configured allowlist on this route.
     const responseHeaders: Record<string, string> = {};
     for (const [key, value] of response.headers.entries()) {
-      if (['transfer-encoding', 'content-length', 'connection', 'content-encoding'].includes(key)) {
+      if (
+        [
+          'transfer-encoding',
+          'content-length',
+          'connection',
+          'content-encoding',
+          'access-control-allow-origin',
+          'access-control-allow-credentials',
+        ].includes(key)
+      ) {
         continue;
       }
       responseHeaders[key] =
         key === 'location' ? rewriteRuntimeLocation(value, targetUrl, runtimeOrigin) : value;
     }
 
-    res
-      .status(response.status)
-      .set(responseHeaders)
-      .set('Access-Control-Allow-Origin', '*')
-      .send(responseBody);
+    res.status(response.status).set(responseHeaders).send(responseBody);
   } catch (error) {
     // The error text can name the runtime host and port. Keep it in the log.
     logger.error('Failed to proxy function', { slug, error: String(error) });

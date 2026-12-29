@@ -118,7 +118,29 @@ describe('legacy /functions/:slug proxy', () => {
       expect(res.status).toBe(200);
       expect(res.text).toBe('from runtime');
       expect(res.headers['x-function-header']).toBe('kept');
-      expect(res.headers['access-control-allow-origin']).toBe('*');
+      // CORS is decided by corsMiddleware, which this test app does not mount.
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it("does not forward a function's own CORS headers", async () => {
+      fetchMock.mockImplementation(() =>
+        Promise.resolve(
+          new Response('from runtime', {
+            headers: {
+              'access-control-allow-origin': '*',
+              'access-control-allow-credentials': 'true',
+              'x-function-header': 'kept',
+            },
+          })
+        )
+      );
+
+      const res = await request(createApp()).get('/functions/hello');
+
+      expect(res.status).toBe(200);
+      expect(res.headers['x-function-header']).toBe('kept');
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
     });
 
     it('forwards a POST body as JSON and passes the runtime status through', async () => {

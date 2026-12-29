@@ -1,5 +1,4 @@
 import express, { Request, Response, NextFunction } from 'express';
-import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -26,6 +25,12 @@ import { s3GatewayRouter } from '@/api/routes/s3-gateway/index.routes.js';
 import { paymentsRouter } from '@/api/routes/payments/index.routes.js';
 import { advisorRouter } from '@/api/routes/advisor/index.routes.js';
 import { errorMiddleware } from '@/api/middlewares/error.js';
+import { corsMiddleware } from '@/api/middlewares/cors.js';
+import { helmetMiddleware } from '@/api/middlewares/helmet.js';
+import {
+  frameAncestorsMiddleware,
+  warmPartnerOriginsCache,
+} from '@/api/middlewares/frame-ancestors.js';
 import { destroyEmailCooldownInterval } from '@/api/middlewares/rate-limiters.js';
 import { isCloudEnvironment } from '@/utils/environment.js';
 import { RealtimeManager } from '@/infra/realtime/realtime.manager.js';
@@ -85,19 +90,21 @@ export async function createApp() {
   // Initialize SQL parser WASM module
   await initSqlParser();
 
+  // Warm the frame-ancestors partner-origin cache before accepting
+  // connections, so the first real request (which may be the partner's own
+  // dashboard-embedding iframe load) doesn't race the background refresh
+  // and get stuck with a 'self'-only policy it can never recover from.
+  await warmPartnerOriginsCache();
+
   const app = express();
 
   // Enable trust proxy setting for rate limiting behind proxies/load balancers.
   app.set('trust proxy', appConfig.server.trustProxy);
 
   // Basic middleware
-  app.use(
-    cors({
-      origin: true, // Allow all origins (matches Better Auth's trustedOrigins: ['*'])
-      credentials: true, // Allow cookies/credentials
-      exposedHeaders: ['Content-Range', 'Preference-Applied'],
-    })
-  );
+  app.use(helmetMiddleware);
+  app.use(frameAncestorsMiddleware);
+  app.use(corsMiddleware);
   app.use(cookieParser()); // Parse cookies for refresh token handling
   app.use((req: Request, res: Response, next: NextFunction) => {
     const startTime = Date.now();
