@@ -2,6 +2,13 @@ import { z } from 'zod';
 import { functionSchema } from './functions.schema.js';
 
 /**
+ * Characters a function slug may contain: letters, digits, hyphens and
+ * underscores. A slug is used as a URL path segment, so it must never contain
+ * a separator, a dot, or any other character with meaning in a URL.
+ */
+export const FUNCTION_SLUG_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+/**
  * Slugs claimed by the generated function router's own built-in routes.
  *
  * The router answers these paths before it dispatches to `routes[slug]`, so a
@@ -24,7 +31,7 @@ export const uploadFunctionRequestSchema = z.object({
   slug: z
     .string()
     .regex(
-      /^[a-zA-Z0-9_-]+$/,
+      FUNCTION_SLUG_PATTERN,
       'Invalid slug format - must be alphanumeric with hyphens or underscores only'
     )
     .refine((slug) => !isReservedFunctionSlug(slug), reservedFunctionSlugMessage)

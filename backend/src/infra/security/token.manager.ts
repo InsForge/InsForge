@@ -23,7 +23,12 @@ export interface RefreshTokenPayload {
   iss: string;
   csrfNonce: string;
   sessionType: RefreshSessionType;
+  /** auth.users.session_version at sign-in. Absent on older tokens, which count as 0. */
+  sessionVersion?: number;
 }
+
+/** `sessionVersion` is set on tokens we issue to users, never on third-party ones. */
+export type AccessTokenPayload = TokenPayloadSchema & { sessionVersion?: number };
 
 export interface RefreshTokenWithCsrf {
   refreshToken: string;
@@ -163,7 +168,7 @@ export class TokenManager {
   /**
    * Generate JWT access token
    */
-  generateAccessToken(payload: TokenPayloadSchema): string {
+  generateAccessToken(payload: AccessTokenPayload): string {
     if (this.privateKey && this.kid) {
       return jwt.sign(payload, this.privateKey, {
         algorithm: 'RS256',
@@ -208,9 +213,15 @@ export class TokenManager {
   generateRefreshToken(
     userId: string,
     sessionType: RefreshSessionType,
-    csrfNonce = this.generateCsrfNonce()
+    csrfNonce = this.generateCsrfNonce(),
+    sessionVersion = 0
   ): string {
-    const refreshPayload = this.createRefreshTokenPayload(userId, sessionType, csrfNonce);
+    const refreshPayload = this.createRefreshTokenPayload(
+      userId,
+      sessionType,
+      csrfNonce,
+      sessionVersion
+    );
     return jwt.sign(refreshPayload, JWT_SECRET, {
       algorithm: 'HS256',
       expiresIn: REFRESH_TOKEN_EXPIRES_IN,
@@ -220,9 +231,15 @@ export class TokenManager {
   generateRefreshTokenWithCsrf(
     userId: string,
     sessionType: RefreshSessionType,
-    csrfNonce = this.generateCsrfNonce()
+    csrfNonce = this.generateCsrfNonce(),
+    sessionVersion = 0
   ): RefreshTokenWithCsrf {
-    const refreshPayload = this.createRefreshTokenPayload(userId, sessionType, csrfNonce);
+    const refreshPayload = this.createRefreshTokenPayload(
+      userId,
+      sessionType,
+      csrfNonce,
+      sessionVersion
+    );
     return {
       refreshToken: jwt.sign(refreshPayload, JWT_SECRET, {
         algorithm: 'HS256',
@@ -288,9 +305,10 @@ export class TokenManager {
   }
 
   /**
-   * Verify JWT token
+   * Verify an access token. Refresh tokens are signed with the same secret but are only
+   * valid for getting a new access token, so they are rejected here.
    */
-  verifyToken(token: string): TokenPayloadSchema {
+  verifyToken(token: string): AccessTokenPayload {
     try {
       const decodedToken = jwt.decode(token, { complete: true });
       if (decodedToken && typeof decodedToken === 'object' && decodedToken.header) {
@@ -298,36 +316,41 @@ export class TokenManager {
         if (header.kid && header.alg === 'RS256' && this.publicKey && header.kid === this.kid) {
           const decoded = jwt.verify(token, this.publicKey, {
             algorithms: ['RS256'],
-          }) as TokenPayloadSchema;
-          if (!decoded.sub) {
-            throw new AppError('Invalid token subject', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
-          }
-          return {
-            sub: decoded.sub,
-            email: decoded.email,
-            role: decoded.role || 'authenticated',
-          };
+          }) as AccessTokenPayload;
+          return this.toAccessTokenPayload(decoded);
         }
       }
 
       // Fallback to HS256
       const decoded = jwt.verify(token, JWT_SECRET, {
         algorithms: ['HS256'],
-      }) as TokenPayloadSchema;
-      if (!decoded.sub) {
-        throw new AppError('Invalid token subject', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
-      }
-      return {
-        sub: decoded.sub,
-        email: decoded.email,
-        role: decoded.role || 'authenticated',
-      };
+      }) as AccessTokenPayload;
+      return this.toAccessTokenPayload(decoded);
     } catch (error) {
       if (error instanceof AppError) {
         throw error;
       }
       throw new AppError('Invalid token', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
     }
+  }
+
+  private toAccessTokenPayload(
+    decoded: AccessTokenPayload & { type?: unknown }
+  ): AccessTokenPayload {
+    if (decoded.type === 'refresh') {
+      throw new AppError('Invalid token type', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
+    }
+    if (!decoded.sub) {
+      throw new AppError('Invalid token subject', 401, ERROR_CODES.AUTH_UNAUTHORIZED);
+    }
+    return {
+      sub: decoded.sub,
+      email: decoded.email,
+      role: decoded.role || 'authenticated',
+      ...(typeof decoded.sessionVersion === 'number'
+        ? { sessionVersion: decoded.sessionVersion }
+        : {}),
+    };
   }
 
   /**
@@ -492,7 +515,8 @@ export class TokenManager {
   private createRefreshTokenPayload(
     userId: string,
     sessionType: RefreshSessionType,
-    csrfNonce: string
+    csrfNonce: string,
+    sessionVersion: number
   ): RefreshTokenPayload {
     return {
       sub: userId,
@@ -500,6 +524,7 @@ export class TokenManager {
       iss: 'insforge',
       csrfNonce,
       sessionType,
+      sessionVersion,
     };
   }
 }
