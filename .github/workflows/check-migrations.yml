@@ -10,6 +10,9 @@ on:
   # Without this trigger the check never runs for queued PRs and the queue stalls.
   merge_group:
 
+permissions:
+  contents: read
+
 jobs:
   check-duplicate-numbers:
     name: Check for duplicate migration numbers
@@ -17,10 +20,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6.5.0
         with:
           node-version: '20'
 
